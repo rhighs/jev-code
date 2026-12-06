@@ -1,0 +1,163 @@
+use jev_core::types::HarnessEvent;
+use jev_tui::render::{Ctx, item, live};
+use jev_tui::theme::{ColorTier, GlyphTier, Theme};
+use jev_tui::transcript::{SessionEvent, Transcript};
+use ratatui::backend::TestBackend;
+use ratatui::text::Line;
+use ratatui::widgets::Paragraph;
+use ratatui::{Terminal, buffer::Buffer};
+use serde_json::{Value, json};
+
+fn mono() -> Theme {
+    Theme::new(ColorTier::Mono, GlyphTier::Blocks)
+}
+
+fn events() -> Vec<HarnessEvent> {
+    include_str!("../../../test/fixtures/events-baseline.jsonl")
+        .lines()
+        .map(|line| {
+            let mut value: Value = serde_json::from_str(line).map_err(|error| error.to_string())?;
+            if let Some(data) = value.get_mut("data").and_then(Value::as_object_mut)
+                && line.contains(r#""type":"start""#)
+            {
+                data.entry("schema").or_insert(json!(1));
+            }
+            if let Some(data) = value.get_mut("data").and_then(Value::as_object_mut)
+                && line.contains(r#""type":"end""#)
+            {
+                data.insert("startedAt".into(), json!("<ts>"));
+                data.insert("endedAt".into(), json!("<ts>"));
+            }
+            serde_json::from_value(value).map_err(|error| format!("{error}: {line}"))
+        })
+        .collect::<Result<_, _>>()
+        .unwrap_or_else(|error| {
+            assert!(error.is_empty(), "{error}");
+            Vec::new()
+        })
+}
+
+fn draw(lines: Vec<Line<'static>>, width: u16) -> Vec<String> {
+    let height = u16::try_from(lines.len().max(1)).unwrap_or(u16::MAX);
+    let mut terminal =
+        Terminal::new(TestBackend::new(width, height)).unwrap_or_else(|never| match never {});
+    let drawn = terminal.draw(|frame| frame.render_widget(Paragraph::new(lines), frame.area()));
+    assert!(drawn.is_ok());
+    rows(terminal.backend().buffer())
+}
+
+fn rows(buffer: &Buffer) -> Vec<String> {
+    let width = usize::from(buffer.area.width);
+    buffer
+        .content
+        .chunks(width)
+        .map(|row| {
+            row.iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn replays_a_recorded_run_into_the_transcript() {
+    let events = events();
+    assert_eq!(events.len(), 59);
+    let mut transcript = Transcript::new();
+    for event in &events {
+        transcript.apply(event);
+    }
+    assert!(transcript.live.is_none());
+    assert_eq!(transcript.files, ["hello.txt"]);
+    let ctx = Ctx::new(mono(), 60);
+    let lines = transcript
+        .items
+        .iter()
+        .flat_map(|entry| item(entry, ctx))
+        .collect();
+    let screen = draw(lines, 60);
+    let text = screen.join("\n");
+    assert_eq!(screen[0], "› Write hello into hello.txt and print it.");
+    assert!(screen[1].starts_with("── turn 1 · 0 files"), "{text}");
+    assert!(text.contains("✓ write_file hello.txt · "), "{text}");
+    assert!(text.contains("  │   1  hello"), "{text}");
+    assert!(text.contains("✓ bash "), "{text}");
+    assert!(text.contains("[completed]"), "{text}");
+    assert!(text.contains("  Wrote hello.txt."), "{text}");
+    assert!(
+        text.lines()
+            .last()
+            .is_some_and(|line| line.contains("run <run>")),
+        "{text}"
+    );
+}
+
+#[test]
+fn live_card_streams_source_and_decision_strip() {
+    let events = events();
+    let mut transcript = Transcript::new();
+    let mut snapshot = None;
+    for event in &events {
+        transcript.apply(event);
+        if transcript
+            .live
+            .as_ref()
+            .is_some_and(|live| live.card.tool == "write_file" && live.source.is_some())
+        {
+            snapshot = Some(transcript.clone());
+        }
+    }
+    assert!(snapshot.is_some());
+    let Some(state) = snapshot else {
+        return;
+    };
+    let Some(current) = &state.live else {
+        return;
+    };
+    let screen = draw(live(current, &state, Ctx::new(mono(), 60), 8, 0), 60);
+    assert_eq!(screen[0], "◐ write_file hello.txt · running · 10 req");
+    assert_eq!(screen[1], "  │   1  hello", "{screen:?}");
+    assert!(
+        screen.last().is_some_and(|line| line.contains(" req")),
+        "{screen:?}"
+    );
+}
+
+#[test]
+fn approval_preview_shows_pending_write() {
+    let mut transcript = Transcript::new();
+    let Value::Object(args) = json!({"path": "src/a.rs", "content": "fn a() {}\n"}) else {
+        return;
+    };
+    transcript.apply_session(&SessionEvent::Permission {
+        tool: "write_file".into(),
+        args,
+    });
+    let Some(current) = &transcript.live else {
+        return;
+    };
+    let screen = draw(live(current, &transcript, Ctx::new(mono(), 50), 8, 0), 50);
+    assert_eq!(screen[0], "? write_file src/a.rs · needs approval · 0 req");
+    assert_eq!(screen[1], "  │   1  fn a() {}");
+    assert_eq!(screen[2], "⠋ choosing…");
+}
+
+#[test]
+fn ascii_tier_and_narrow_width_stay_inside_the_frame() {
+    let theme = Theme::new(ColorTier::Ansi16, GlyphTier::Ascii);
+    let mut transcript = Transcript::new();
+    for event in &events() {
+        transcript.apply(event);
+    }
+    let lines: Vec<Line<'static>> = transcript
+        .items
+        .iter()
+        .flat_map(|entry| item(entry, Ctx::new(theme, 24)))
+        .collect();
+    assert!(lines.iter().all(|line| line.width() <= 24));
+    let screen = draw(lines, 24).join("\n");
+    assert!(screen.contains("+ write_file"), "{screen}");
+    assert!(!screen.contains('│'), "{screen}");
+}
