@@ -840,6 +840,7 @@ name = "jev-core"
 version = "0.4.0"
 dependencies = [
  "futures-util",
+ "getrandom 0.4.3",
  "indexmap",
  "jev-sdk",
  "oxc_allocator",
@@ -850,6 +851,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "time",
  "tokio",
 ]
 
