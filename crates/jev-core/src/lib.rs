@@ -6,6 +6,7 @@ pub mod grid;
 pub mod pattern;
 pub mod python_nodes;
 pub mod python_search;
+pub mod python_units;
 pub mod python_worker;
 pub mod run_context;
 pub mod structured_text;

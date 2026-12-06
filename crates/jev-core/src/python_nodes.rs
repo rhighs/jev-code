@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::run_context::PythonNode;
+use crate::types::Result;
 
 #[must_use]
 pub fn node(kind: &str, fields: Value) -> PythonNode {
@@ -129,6 +130,28 @@ impl<'p> Scope<'p> {
             looping,
         }
     }
+}
+
+pub trait Builder: Sync {
+    fn pick(
+        &self,
+        slot: &str,
+        scope: &Scope<'_>,
+        criteria: Criteria,
+    ) -> impl Future<Output = Result<String>> + Send;
+    fn identifier(
+        &self,
+        slot: &str,
+        scope: &Scope<'_>,
+        exclude: &[String],
+    ) -> impl Future<Output = Result<String>> + Send;
+    fn block(
+        &self,
+        body: &mut Vec<PythonNode>,
+        scope: &Scope<'_>,
+        depth: usize,
+        slot: &str,
+    ) -> impl Future<Output = Result<()>> + Send;
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

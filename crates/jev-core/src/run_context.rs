@@ -120,7 +120,7 @@ pub struct RunStateSnapshot {
 #[derive(Default)]
 struct Inner {
     units: HashMap<String, UnitCacheEntry>,
-    lines: HashMap<String, LineMap>,
+    lines: IndexMap<String, LineMap>,
     paths: IndexMap<String, Vec<u64>>,
     by_id: IndexMap<u64, DecisionPathEntry>,
     sources: HashMap<String, String>,
@@ -357,6 +357,10 @@ impl RunContext {
             .cloned())
     }
 
+    pub fn line_paths(&self) -> Result<Vec<String>> {
+        Ok(self.active()?.lines.keys().cloned().collect())
+    }
+
     pub fn lines_for(&self, path: &str) -> Result<Option<LineMap>> {
         Ok(self.active()?.lines.get(path).cloned())
     }
@@ -379,7 +383,7 @@ impl RunContext {
         let mut inner = self.active()?;
         let from_prefix = format!("{from}{SEPARATOR}");
         let to_prefix = format!("{to}{SEPARATOR}");
-        if let Some(mut lines) = inner.lines.remove(from) {
+        if let Some(mut lines) = inner.lines.shift_remove(from) {
             for slot in lines.values_mut() {
                 if slot.target.as_deref() == Some(from) {
                     slot.target = Some(to.to_owned());
@@ -463,7 +467,7 @@ impl RunContext {
         };
         match lines {
             Some(lines) => inner.lines.insert(path.to_owned(), lines),
-            None => inner.lines.remove(path),
+            None => inner.lines.shift_remove(path),
         };
         Ok(())
     }
