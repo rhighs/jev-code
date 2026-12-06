@@ -207,7 +207,7 @@ pub struct Symbol {
 }
 
 impl Symbol {
-    fn variable(value_type: ValueType) -> Self {
+    pub(super) fn variable(value_type: ValueType) -> Self {
         Self {
             kind: SymbolKind::Variable,
             value_type,
@@ -356,10 +356,10 @@ fn banned_productions(syntax: &[Value]) -> HashSet<String> {
             message.contains(&format!("'{token}' expected"))
                 || message.contains(&format!("'{token}' or"))
         };
-        if ["(", ")", ","].iter().any(|token| expects(token)) {
+        if ["(", ")", ","].iter().any(&expects) {
             banned.extend(["call", "list"].map(str::to_owned));
         }
-        if ["{", "}"].iter().any(|token| expects(token)) {
+        if ["{", "}"].iter().any(expects) {
             banned.extend(["if", "while", "range", "foreach", "function"].map(str::to_owned));
         }
     }
