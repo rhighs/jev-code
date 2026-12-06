@@ -260,7 +260,26 @@ async fn full_generation_matches_python_ast_fixtures() -> TestResult {
                         && entry.kind == DecisionKind::Structural)
             );
         }
-        if case.name == "binary and compare children batch" {
+        if case.name == "blocks cannot repeat pass" {
+            let blocks: Vec<_> = seen
+                .iter()
+                .filter(|(slot, _, _)| slot == "loop_body")
+                .collect();
+            assert_eq!(blocks.len(), 2);
+            assert!(blocks[1].2.get("pass").is_none());
+        }
+        if case.name == "blocks stop at sixteen statements" {
+            assert_eq!(source.lines().count(), 16);
+            assert_eq!(
+                seen.iter()
+                    .filter(|(slot, _, _)| slot == "module_body")
+                    .count(),
+                16
+            );
+        }
+        if case.name == "binary and compare children batch"
+            || case.name == "comparison children batch"
+        {
             assert!(provider.requests().iter().any(|(_, questions)| {
                 questions.as_object().is_some_and(|questions| {
                     questions.keys().map(String::as_str).collect::<Vec<_>>() == ["left", "right"]

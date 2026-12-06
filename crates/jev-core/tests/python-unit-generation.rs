@@ -403,8 +403,9 @@ async fn project_generation_emits_a_valid_manifest_with_per_file_attribution() -
         "Write a Python package helpers.greeting with greet(name) and shout; print greet.",
     );
     state.insert("argumentsSoFar".to_owned(), json!({"path":"project.json"}));
-    let files =
+    let manifest =
         python_ast::generate_python_project(&decisions, &state, "content", &options).await?;
+    let files = python_ast::parse_manifest(&manifest)?;
     assert_eq!(
         files.keys().map(String::as_str).collect::<Vec<_>>(),
         ["helpers/__init__.py", "helpers/greeting.py", "main.py"]
@@ -449,6 +450,116 @@ async fn project_generation_emits_a_valid_manifest_with_per_file_attribution() -
     assert_eq!(repaired.outcome.kind, RepairKind::UnitReplay);
     assert!(repaired.files["helpers/greeting.py"].contains("return 'shout'"));
     assert_eq!(provider.calls(), before);
+    let mut cache = context
+        .units("project.json")?
+        .ok_or("Missing project cache")?;
+    cache.units[0].module = Some("helpers.missing".to_owned());
+    context.set_units("project.json", Some(cache))?;
+    let next = fixture::decisions(fixture::provider(parts()?.main), &context);
+    let error = python_ast::generate_python_project(&next, &state, "content", &fixture::options())
+        .await
+        .err()
+        .ok_or("Expected unresolved project import")?;
+    assert!(
+        error
+            .to_string()
+            .contains("cannot resolve import helpers.missing"),
+        "{error}"
+    );
+    assert!(
+        context
+            .units("project.json")?
+            .ok_or("Missing invalidated cache")?
+            .units
+            .iter()
+            .all(|unit| unit.body.is_none())
+    );
     context.dispose();
+    Ok(())
+}
+
+#[tokio::test]
+async fn repair_regenerates_confident_exhausted_and_structural_failures_but_skips_bad_alternatives()
+-> TestResult {
+    for mode in ["confident", "exhausted", "structural", "bad-alternative"] {
+        let context = RunContext::new();
+        let mut script = script()?;
+        if mode == "confident" {
+            for entry in &mut script {
+                if let Some(entry) = entry.as_object_mut() {
+                    entry.remove("runnerUp");
+                }
+            }
+        }
+        if mode == "structural" {
+            for entry in &mut script {
+                if entry["unit"] == "greet" && entry["slot"] == "expression" {
+                    entry["runnerUp"] = json!("name");
+                }
+            }
+        }
+        let provider = fixture::provider(script);
+        let decisions = fixture::decisions(Arc::clone(&provider), &context);
+        python_ast::generate_python_ast(&decisions, &prompt(), "content", &fixture::options())
+            .await?;
+        context.adopt_written_file("content", "main.py")?;
+        let mut attribution = jev_core::python_units::attribute_failure(
+            &context,
+            "  File \"/ws/main.py\", line 2, in greet\n    return 'greet'\nTypeError: broken",
+            "/ws",
+        )?
+        .ok_or("Missing attribution")?;
+        if mode == "exhausted" {
+            attribution.forced.clear();
+        }
+        if mode == "bad-alternative" {
+            attribution.forced.insert(0, "not_a_label".to_owned());
+        }
+        if mode == "structural" {
+            let path = context.path_for(&run_context::attempt_scope(
+                "main.py",
+                Some("greet"),
+                None,
+                None,
+            ))?;
+            let entry = path
+                .iter()
+                .find(|entry| entry.question_key == "expression")
+                .ok_or("Missing structural decision")?;
+            assert_ne!(entry.kind, DecisionKind::Leaf);
+            attribution.decision_id = Some(entry.decision_id);
+            attribution.forced = jev_core::python_units::forced_labels(entry);
+        }
+        let before = provider.calls();
+        let repaired = python_ast::repair_python_failure(
+            &decisions,
+            &context,
+            &attribution,
+            &fixture::options(),
+        )
+        .await?
+        .ok_or("Missing repair")?;
+        if mode == "bad-alternative" {
+            assert_eq!(repaired.outcome.kind, RepairKind::UnitReplay);
+            assert!(repaired.files["main.py"].contains("return 'shout'"));
+            assert_eq!(provider.calls(), before);
+            assert!(
+                repaired
+                    .outcome
+                    .notes
+                    .iter()
+                    .any(|note| note.contains("no longer available"))
+            );
+        } else {
+            assert_eq!(
+                repaired.outcome.kind,
+                RepairKind::UnitRegeneration,
+                "{mode}"
+            );
+            assert!(repaired.files["main.py"].contains("return 'greet'"));
+            assert!(provider.calls() > before);
+        }
+        context.dispose();
+    }
     Ok(())
 }

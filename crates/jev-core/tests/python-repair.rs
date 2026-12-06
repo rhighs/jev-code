@@ -151,3 +151,56 @@ async fn unknown_generation_has_no_repair() -> Result<(), Box<dyn std::error::Er
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn confident_module_failure_regenerates_without_redecomposing()
+-> Result<(), Box<dyn std::error::Error>> {
+    let context = RunContext::new();
+    let mut script = vec![json!({"slot":"unit_count","answer":"0","once":true})];
+    for divisor in [0, 1] {
+        script.extend([
+            json!({"slot":"module_body","answer":"expr","once":true}),
+            json!({"slot":"expression","answer":"call","once":true}),
+            json!({"slot":"callee","answer":{"value":"print"},"once":true}),
+            json!({"slot":"argument_count","answer":"1","once":true}),
+            json!({"slot":"argument_0","answer":"binary","once":true}),
+            json!({"slot":"operator","answer":"Div","once":true}),
+            json!({"slot":"left","answer":"number","once":true}),
+            json!({"slot":"right","answer":"number","once":true}),
+            json!({"slot":"number","answer":{"value":1},"once":true}),
+            json!({"slot":"number","answer":{"value":divisor},"once":true}),
+            json!({"slot":"module_body","answer":"finish","once":true}),
+        ]);
+    }
+    let provider = fixture::provider(script);
+    let decisions = fixture::decisions(Arc::clone(&provider), &context);
+    assert_eq!(
+        python_ast::generate_python_ast(
+            &decisions,
+            &fixture::state("Print a division result."),
+            "content",
+            &fixture::options()
+        )
+        .await?,
+        "print(1 / 0)\n"
+    );
+    context.adopt_written_file("content", "main.py")?;
+    let attribution = python_units::attribute_failure(&context, "  File \"/ws/main.py\", line 1, in <module>\n    print(1 / 0)\nZeroDivisionError: division by zero", "/ws")?.ok_or("Missing attribution")?;
+    let before = provider.calls();
+    let repaired =
+        python_ast::repair_python_failure(&decisions, &context, &attribution, &fixture::options())
+            .await?
+            .ok_or("Missing repair")?;
+    assert_eq!(repaired.outcome.kind, RepairKind::ModuleRegeneration);
+    assert_eq!(repaired.files["main.py"], "print(1 / 1)\n");
+    assert!(
+        repaired
+            .outcome
+            .notes
+            .iter()
+            .any(|note| note.contains("not a near-tie"))
+    );
+    assert!(provider.calls() > before);
+    context.dispose();
+    Ok(())
+}

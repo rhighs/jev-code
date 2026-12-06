@@ -539,7 +539,11 @@ async fn finish(
                     .await?;
             files.insert(path, source);
         }
-        python_ast::validate_python_project(&files, signal, None, context).await?;
+        if let Err(error) = python_ast::validate_python_project(&files, signal, None, context).await
+        {
+            python_units::invalidate_cached_bodies(context, target, None)?;
+            return Err(error);
+        }
         for (path, source) in &files {
             let module = if path == "main.py" {
                 Some("main".to_owned())
@@ -557,7 +561,10 @@ async fn finish(
     } else {
         let source =
             python_ast::unparse_python(&tree, signal, shared.options.max_bytes, context).await?;
-        python_ast::validate_python_source(&source, signal, context).await?;
+        if let Err(error) = python_ast::validate_python_source(&source, signal, context).await {
+            python_units::invalidate_cached_bodies(context, target, None)?;
+            return Err(error);
+        }
         record_lines(context, target, target, &shared.field, &source, units)?;
         IndexMap::from([(target.to_owned(), source)])
     };
@@ -624,13 +631,14 @@ pub async fn generate_python_ast_files(
     let mut options = options.clone();
     options.context = Some(context.clone());
     let vocab = python_ast::vocabulary(&objective);
+    let max_depth = options.max_steps.clamp(2, 8);
     let shared = Arc::new(Shared {
         context: compact,
         field: field.to_owned(),
         options,
         vocab,
         objective: objective.clone(),
-        max_depth: 8,
+        max_depth,
         budget: AtomicUsize::new(0),
         target: Some(target.to_owned()),
     });
@@ -895,12 +903,10 @@ pub async fn generate_python_project(
     state: &State,
     field: &str,
     options: &GenerateOptions,
-) -> Result<IndexMap<String, String>> {
-    Ok(
-        generate_python_ast_files(decisions, state, field, options, true, None, None)
-            .await?
-            .files,
-    )
+) -> Result<String> {
+    let generated =
+        generate_python_ast_files(decisions, state, field, options, true, None, None).await?;
+    Ok(serde_json::to_string(&generated.files)?)
 }
 
 #[must_use]
