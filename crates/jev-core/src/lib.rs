@@ -1,3 +1,4 @@
+pub mod ast_adapters;
 pub mod bash_ast;
 pub mod config;
 pub mod decide;
