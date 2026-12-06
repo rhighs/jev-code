@@ -12,6 +12,9 @@ publish = false
 futures-util = { version = "0.3", default-features = false, features = ["std", "async-await-macro"] }
 indexmap = { version = "2", features = ["serde"] }
 jev-sdk = { path = "../jev-sdk" }
+oxc_allocator = "0.133"
+oxc_parser = "0.133"
+oxc_span = "0.133"
 
 
 

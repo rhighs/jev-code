@@ -1,6 +1,12 @@
 pub mod decision_context;
 pub mod decisions;
 pub mod env;
+pub mod generation;
+pub mod grid;
+pub mod pattern;
 pub mod run_context;
+pub mod structured_text;
+pub mod summary;
+pub mod text_plan;
 pub mod types;
 pub mod workspace;
