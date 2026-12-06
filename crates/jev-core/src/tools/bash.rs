@@ -222,7 +222,7 @@ pub async fn run_bash(
         }
     }
     if timed_out || cancelled || output_error.is_some() {
-        termination_error = group.terminate(ProcessSignal::KILL).or(termination_error);
+        let _ = group.terminate(ProcessSignal::KILL);
     }
     group.armed = false;
     if let Some(error) = output_error {
