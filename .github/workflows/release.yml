@@ -1,29 +1,81 @@
 name: Release
+
 on:
   push:
     tags: ['v*']
+
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_BUILD_JOBS: "2"
+
 jobs:
-  release:
-    runs-on: ubuntu-latest
+  build:
+    name: Build (${{ matrix.asset }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            asset: jev-code-darwin-arm64
+          - runner: macos-15-intel
+            asset: jev-code-darwin-x64
+          - runner: ubuntu-24.04-arm
+            asset: jev-code-linux-arm64
+          - runner: ubuntu-latest
+            asset: jev-code-linux-x64
+    runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          bun-version: 1.4.4
-      - run: bun install --frozen-lockfile
-      - name: Check the tag matches package.json
-        run: bun -e "const { version } = await Bun.file('package.json').json(); if (version !== process.env.GITHUB_REF_NAME.replace(/^v/, '')) { console.error('tag ' + process.env.GITHUB_REF_NAME + ' does not match package.json ' + version); process.exit(1); }"
-      - name: Compile standalone binaries
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: "1.93.1"
+      - name: Check the tag matches Cargo.toml
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          if [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
+            printf 'tag %s does not match Cargo.toml %s\n' "$GITHUB_REF_NAME" "$version" >&2
+            exit 1
+          fi
+      - name: Build native binary
+        run: cargo build --locked --release -p jev-code
+      - name: Name release asset
+        env:
+          ASSET: ${{ matrix.asset }}
         run: |
           mkdir -p dist/release
-          for target in darwin-arm64 darwin-x64 linux-arm64 linux-x64; do
-            bun build src/cli.ts --compile --target="bun-$target" --outfile "dist/release/jev-code-$target"
-          done
-      - name: Checksums
-        run: cd dist/release && sha256sum jev-code-* > SHA256SUMS
-      - name: Publish
-        run: gh release create "$GITHUB_REF_NAME" dist/release/* --generate-notes --verify-tag
+          cp target/release/jev-code "dist/release/$ASSET"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/release/${{ matrix.asset }}
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: jev-code-*
+          path: dist/release
+          merge-multiple: true
+      - name: Checksums and publish
+        working-directory: dist/release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          sha256sum jev-code-* > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" jev-code-* SHA256SUMS --generate-notes --verify-tag

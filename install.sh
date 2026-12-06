@@ -24,7 +24,7 @@ check_launcher
 case "$(uname -s)" in
   Darwin) platform=darwin ;;
   Linux) platform=linux ;;
-  *) fail 'Prebuilt binaries support macOS and Linux only. Build from source with Bun on other systems.' ;;
+  *) fail 'Prebuilt binaries support macOS and Linux only. Build from source with cargo install --path crates/jev-code from the repository root.' ;;
 esac
 case "$(uname -m)" in
   arm64|aarch64) arch=arm64 ;;
