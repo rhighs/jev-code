@@ -5,6 +5,7 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::python_worker::PythonWorker;
 use crate::types::{DecisionIdentity, Error, Result};
 use jev_sdk::DecisionAlternative;
 
@@ -130,6 +131,7 @@ struct Inner {
     wave_blacklist: HashSet<String>,
     next_decision_id: u64,
     next_wave_id: u64,
+    python: Option<Arc<PythonWorker>>,
     disposed: bool,
 }
 
@@ -565,12 +567,28 @@ impl RunContext {
         Ok(true)
     }
 
+    pub fn python_worker(&self) -> Result<Arc<PythonWorker>> {
+        let mut inner = self.active()?;
+        Ok(Arc::clone(
+            inner
+                .python
+                .get_or_insert_with(|| Arc::new(PythonWorker::default())),
+        ))
+    }
+
     pub fn dispose(&self) {
-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        *inner = Inner {
-            disposed: true,
-            ..Inner::default()
+        let python = {
+            let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            let python = inner.python.take();
+            *inner = Inner {
+                disposed: true,
+                ..Inner::default()
+            };
+            python
         };
+        if let Some(python) = python {
+            python.dispose();
+        }
     }
 }
 
@@ -668,5 +686,20 @@ mod tests {
         assert_eq!(context.record_wave_bisection("k").ok(), Some(true));
         context.dispose();
         assert!(context.allocate_decision_id().is_err());
+    }
+
+    #[tokio::test]
+    async fn disposing_the_context_stops_its_python_worker() {
+        let context = RunContext::new();
+        let worker = context.python_worker().unwrap();
+        let tree = serde_json::json!({ "_type": "Module", "body": [], "type_ignores": [] });
+        let call = crate::python_worker::PythonCall::new(&jev_sdk::signal::Signal::never());
+        let operation = crate::python_worker::PythonOperation::Unparse;
+        assert!(worker.run(operation, &tree, call.clone()).await.is_ok());
+        assert!(worker.alive());
+        context.dispose();
+        assert!(!worker.alive());
+        assert!(worker.run(operation, &tree, call.clone()).await.is_err());
+        assert!(context.python_worker().is_err());
     }
 }
