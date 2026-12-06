@@ -1,6 +1,5 @@
 use std::sync::{Arc, PoisonError};
 
-use indexmap::IndexMap;
 use jev_sdk::{Criteria, Error, Result, Route, Router};
 use serde_json::{Value, json};
 
@@ -51,7 +50,7 @@ impl Run<'_> {
                     session
                         .observations
                         .iter()
-                        .map(|record| bounded_record(record, 8000))
+                        .map(|record| bounded_record(record, 6000))
                         .collect(),
                 )
             }
@@ -75,10 +74,10 @@ impl Run<'_> {
             "conversation": conversation,
             "observations": observations,
             "workspace": {"root": self.context.workspace, "files": inventory.files, "truncated": inventory.truncated},
-            "plan": trim(&self.plan, 8000),
+            "plan": trim(&self.plan, 6000),
             "tools": tools,
             "history": self.records[..split].iter().map(|record| json!({"turn": record.turn, "tool": record.tool, "ok": record.result.ok, "output": trim(&record.result.output, 200)})).collect::<Vec<_>>(),
-            "recent": recent.iter().map(|record| bounded_record(record, 8000)).collect::<Vec<_>>(),
+            "recent": recent.iter().map(|record| bounded_record(record, 6000)).collect::<Vec<_>>(),
             "rules": rules,
         }).as_object().cloned().unwrap_or_default();
         self.events
@@ -147,9 +146,19 @@ impl Run<'_> {
         let session = self
             .decisions
             .public_session(Arc::new(move || observed.clone()));
-        let selected = router
-            .select(&session, &fit.state, &action_instruction(&fit.state))
-            .await?;
+        let instruction = action_instruction(&fit.state);
+        let selected = match router.select(&session, &fit.state, &instruction).await {
+            Err(error) if error.is_max_tokens() => {
+                self.decisions.throw_if_aborted()?;
+                let retry = compact_retry_state(&fit.state);
+                let observed = retry.clone();
+                let session = self
+                    .decisions
+                    .public_session(Arc::new(move || observed.clone()));
+                router.select(&session, &retry, &instruction).await?
+            }
+            result => result?,
+        };
         let action = selected.value.clone();
         self.events
             .emit(EventBody::Action(ActionData {
@@ -497,22 +506,14 @@ impl Run<'_> {
         let successful: Vec<_> = recent.iter().filter(|record| record.result.ok).collect();
         let last = successful.last().copied();
         let previous = successful.iter().rev().nth(1).copied();
-        let rewritten = match (previous, last) {
-            (Some(previous), Some(last)) => {
-                let earlier = written_paths(previous);
-                written_paths(last)
-                    .into_iter()
-                    .filter(|path| earlier.contains(path))
-                    .collect::<Vec<_>>()
-            }
-            _ => Vec::new(),
-        };
-        if !rewritten.is_empty() {
-            notes.push(format!("The last two successful actions rewrote {} without running it. Run the program or its applicable checks before writing more code; repair the observed failure instead of regenerating.", rewritten.join(", ")));
+        let rewritten = previous
+            .and_then(written_path)
+            .filter(|path| Some(path.clone()) == last.and_then(written_path));
+        if let Some(path) = &rewritten {
+            notes.push(format!("The last two successful actions rewrote {path} without running it. Run the program or its applicable checks before writing more code; repair the observed failure instead of regenerating."));
         }
         for tool in self.harness.registry.values() {
-            if !rewritten.is_empty() && !matches!(tool.effect, ToolEffect::Read | ToolEffect::Shell)
-            {
+            if rewritten.is_some() && !matches!(tool.effect, ToolEffect::Read | ToolEffect::Shell) {
                 continue;
             }
             let failures: Vec<_> = recent
@@ -570,41 +571,29 @@ fn action_instruction(state: &State) -> String {
     )
 }
 
-fn written_paths(record: &ToolRecord) -> Vec<String> {
+fn written_path(record: &ToolRecord) -> Option<String> {
     if !record.result.ok {
-        return Vec::new();
+        return None;
     }
     match record.tool.as_str() {
-        "write_file" | "edit_file" => record
+        "write_file" => record
             .args
             .get("path")
             .and_then(Value::as_str)
-            .map(|path| vec![path.to_owned()])
-            .unwrap_or_default(),
+            .map(str::to_owned),
         "write_files" => {
             let mut paths: Vec<_> = record
                 .result
                 .data
-                .as_ref()
-                .and_then(|data| data.get("paths"))
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
+                .as_ref()?
+                .get("paths")?
+                .as_array()?
+                .iter()
                 .filter_map(Value::as_str)
-                .map(str::to_owned)
                 .collect();
-            if paths.is_empty() {
-                paths = record
-                    .args
-                    .get("files")
-                    .and_then(Value::as_str)
-                    .and_then(|files| serde_json::from_str::<IndexMap<String, Value>>(files).ok())
-                    .map(|files| files.into_keys().collect())
-                    .unwrap_or_default();
-            }
-            paths.sort();
-            paths
+            paths.sort_unstable();
+            Some(paths.join(", "))
         }
-        _ => Vec::new(),
+        _ => None,
     }
 }

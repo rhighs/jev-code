@@ -19,6 +19,14 @@ mod run;
 mod turn;
 
 #[cfg(test)]
+mod edge_tests;
+#[cfg(test)]
+mod parity_tests;
+#[cfg(test)]
+mod repair_limit_tests;
+#[cfg(test)]
+mod repair_tests;
+#[cfg(test)]
 mod runtime_tests;
 #[cfg(test)]
 mod tests;
@@ -222,7 +230,7 @@ impl Harness {
             return Err(Error::failed(format!("Invalid tool: {}", tool.name)));
         }
         for (name, field) in &tool.fields {
-            if !FIELD_NAME.is_match(name) {
+            if !FIELD_NAME.is_match(name) || field.description.is_empty() {
                 return Err(Error::failed(format!("Invalid field {}.{name}", tool.name)));
             }
             match &field.kind {
@@ -230,8 +238,11 @@ impl Harness {
                     return Err(Error::failed(format!("Invalid enum {}.{name}", tool.name)));
                 }
                 FieldKind::String {
-                    max_bytes: Some(0), ..
-                } => {
+                    max_bytes: Some(limit),
+                    ..
+                } if *limit == 0
+                    || u64::try_from(*limit).is_ok_and(|value| value > 9_007_199_254_740_991) =>
+                {
                     return Err(Error::failed(format!(
                         "Invalid size limit {}.{name}",
                         tool.name
