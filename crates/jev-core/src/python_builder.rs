@@ -312,6 +312,10 @@ pub fn create_builder(shared: Arc<Shared>, input: BuilderInput) -> Result<AstBui
 }
 
 impl AstBuilder {
+    pub fn set_peers(&mut self, peers: Vec<Peer>) {
+        self.input.peers = peers;
+    }
+
     fn draft(&self) -> MutexGuard<'_, Value> {
         self.draft.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -378,7 +382,10 @@ impl AstBuilder {
             .get(index)
             .filter(|entry| entry.question_key == slot)
             .ok_or_else(|| {
-                Error::failed(format!("Replay path does not match the {slot} decision."))
+                Error::failed(format!(
+                    "Replay path does not match the {slot} decision at {index}: {:?}.",
+                    replay.path.get(index).map(|entry| &entry.question_key)
+                ))
             })?;
         let selected = match (&replay.forced, replay.force_id) {
             (Some(forced), Some(id)) if id == entry.decision_id => forced.clone(),

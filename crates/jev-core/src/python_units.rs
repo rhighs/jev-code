@@ -124,7 +124,7 @@ pub trait UnitHooks: Sync {
         fork: Decisions,
         candidate: Option<usize>,
         repair: Option<UnitRepair>,
-    ) -> Self::Builder;
+    ) -> Result<Self::Builder>;
     fn parent(&self, unit: &Unit) -> Scope<'_>;
     fn width(&self) -> usize {
         1
@@ -148,8 +148,13 @@ pub trait UnitHooks: Sync {
     ) -> impl Future<Output = Result<f64>> + Send;
     fn report(&self, unit: &Unit, candidate: &Candidate)
     -> impl Future<Output = Result<()>> + Send;
-    fn started(&self, _unit: &Unit) {}
-    fn validated(&self, _unit: &Unit, _candidate: Option<usize>) {}
+    fn started(&self, _unit: &Unit) -> Result<()> {
+        Ok(())
+    }
+
+    fn validated(&self, _unit: &Unit, _candidate: Option<usize>) -> Result<()> {
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -476,7 +481,7 @@ async fn generate_body<H: UnitHooks>(
     let scope = unit_scope(unit, &parent);
     let mut body = Vec::new();
     hooks
-        .builder(unit, fork, candidate, repair)
+        .builder(unit, fork, candidate, repair)?
         .block(&mut body, &scope, 1, "function_body")
         .await?;
     Ok(body)
@@ -536,7 +541,7 @@ async fn search_fill<H: UnitHooks>(
             if let Some(kept) = kept {
                 unit.body = kept.body;
             }
-            hooks.validated(unit, index);
+            hooks.validated(unit, index)?;
             Ok(())
         }
         Err(error) if error.message().contains(SEARCH_DROPPED) => {
@@ -551,7 +556,7 @@ async fn search_fill<H: UnitHooks>(
             if hooks.check(unit, &source).await?.is_some() {
                 return Err(error);
             }
-            hooks.validated(unit, None);
+            hooks.validated(unit, None)?;
             Ok(())
         }
         Err(error) => Err(error),
@@ -564,14 +569,14 @@ async fn fill_unit<H: UnitHooks>(
     hooks: &H,
     signal: &Signal,
 ) -> Result<()> {
-    hooks.started(unit);
+    hooks.started(unit)?;
     if hooks.width() > 1 {
         return search_fill(unit, decisions, hooks, signal).await;
     }
     unit.body = generate_body(unit, hooks, decisions.fork(signal), None, None).await?;
     let source = hooks.render(unit, &unit.body).await?;
     let Some(first) = hooks.check(unit, &source).await? else {
-        hooks.validated(unit, None);
+        hooks.validated(unit, None)?;
         return Ok(());
     };
     unit.body.clear();
@@ -588,7 +593,7 @@ async fn fill_unit<H: UnitHooks>(
             unit.name, first.reason, second.reason
         )));
     }
-    hooks.validated(unit, None);
+    hooks.validated(unit, None)?;
     Ok(())
 }
 
@@ -1221,14 +1226,14 @@ mod tests {
             fork: Decisions,
             _candidate: Option<usize>,
             repair: Option<UnitRepair>,
-        ) -> FakeBuilder {
+        ) -> Result<FakeBuilder> {
             self.repairs.lock().unwrap().push(repair);
-            FakeBuilder {
+            Ok(FakeBuilder {
                 unit: unit.name.clone(),
                 fork,
                 fatal: self.fatal,
                 aborted: Arc::clone(&self.aborted),
-            }
+            })
         }
 
         fn parent(&self, _unit: &Unit) -> Scope<'_> {

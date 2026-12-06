@@ -10,6 +10,7 @@ pub mod lang;
 pub mod pattern;
 pub mod python_ast;
 pub mod python_builder;
+mod python_generation;
 pub mod python_nodes;
 pub mod python_search;
 pub mod python_units;
