@@ -161,3 +161,57 @@ fn ascii_tier_and_narrow_width_stay_inside_the_frame() {
     assert!(screen.contains("+ write_file"), "{screen}");
     assert!(!screen.contains('│'), "{screen}");
 }
+
+#[test]
+fn app_screen_shows_approval_overlay_above_the_composer() {
+    use jev_tui::app::{App, Command, Update};
+    use jev_tui::approval::Answer;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    let mut app = App::new(mono());
+    let Value::Object(args) = json!({"command": "cargo test"}) else {
+        return;
+    };
+    app.update(Update::Session(SessionEvent::Permission {
+        tool: "bash".into(),
+        args,
+    }));
+    let screen = app.screen(50);
+    assert_eq!(screen.cursor, (2, 5));
+    let rows = draw(screen.lines, 50);
+    assert_eq!(
+        rows,
+        [
+            "? bash cargo test · needs approval · 0 req",
+            "⠋ choosing…",
+            "─".repeat(50).as_str(),
+            "? Allow bash cargo test?",
+            "  y allow · n deny · a always",
+            "› describe a task, or /help",
+        ]
+    );
+    let key = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE);
+    assert_eq!(app.key(key('y')), Some(Command::Answer(Answer::Allow)));
+    assert_eq!(app.key(key('h')), None);
+    assert_eq!(app.key(key('y')), None);
+    let drafting = draw(app.screen(70).lines, 70);
+    assert_eq!(
+        drafting[4],
+        "  send or erase your line, then y allow · n deny · a always"
+    );
+}
+
+#[test]
+fn app_prints_finished_items_once() {
+    use jev_tui::app::{App, Update};
+
+    let mut app = App::new(mono());
+    for event in events() {
+        app.update(Update::Harness(Box::new(event)));
+    }
+    let first = app.printable(60);
+    assert!(first.len() > 10);
+    assert!(app.printable(60).is_empty());
+    let idle = draw(app.screen(60).lines, 60);
+    assert_eq!(idle, ["› describe a task, or /help"]);
+}

@@ -1,3 +1,5 @@
+pub mod app;
+pub mod approval;
 pub mod composer;
 pub mod diff;
 pub mod highlight;
