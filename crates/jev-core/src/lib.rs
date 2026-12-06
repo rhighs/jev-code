@@ -22,6 +22,7 @@ pub mod summary;
 pub mod terminal_style;
 pub mod text_plan;
 pub mod timing;
+pub mod tools;
 pub mod transcript;
 pub mod types;
 pub mod vocab;

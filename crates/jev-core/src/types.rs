@@ -1,3 +1,7 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use futures_util::future::BoxFuture;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
@@ -84,6 +88,61 @@ impl Field {
 
 pub type Fields = IndexMap<String, Field>;
 pub type ToolArgs = JsonObject;
+
+pub type PathResolver = Arc<dyn Fn(&str) -> Result<PathBuf> + Send + Sync>;
+pub type OutputHook = Arc<dyn Fn(Stream, String) -> BoxFuture<'static, Result<()>> + Send + Sync>;
+pub type RequestCheck = Arc<dyn Fn(u64) -> Result<()> + Send + Sync>;
+pub type ToolHandler = Arc<
+    dyn for<'a> Fn(&'a ToolArgs, &'a ToolContext) -> BoxFuture<'a, Result<ToolResult>>
+        + Send
+        + Sync,
+>;
+
+pub struct ToolContext {
+    pub workspace: PathBuf,
+    pub signal: jev_sdk::Signal,
+    pub resolve_path: PathResolver,
+    pub on_output: Option<OutputHook>,
+    pub assert_requests: Option<RequestCheck>,
+    pub run_context: crate::run_context::RunContext,
+}
+
+impl ToolContext {
+    #[must_use]
+    pub fn new(workspace: PathBuf, signal: jev_sdk::Signal, resolve_path: PathResolver) -> Self {
+        Self {
+            workspace,
+            signal,
+            resolve_path,
+            on_output: None,
+            assert_requests: None,
+            run_context: crate::run_context::RunContext::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolEffect {
+    Read,
+    Write,
+    Shell,
+}
+
+#[derive(Clone)]
+pub struct Tool {
+    pub name: String,
+    pub description: String,
+    pub fields: Fields,
+    pub effect: ToolEffect,
+    pub handler: ToolHandler,
+}
+
+impl Tool {
+    pub async fn execute(&self, args: &ToolArgs, context: &ToolContext) -> Result<ToolResult> {
+        (self.handler)(args, context).await
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ToolResult {
