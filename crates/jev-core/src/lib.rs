@@ -9,4 +9,5 @@ pub mod structured_text;
 pub mod summary;
 pub mod text_plan;
 pub mod types;
+pub mod vocab;
 pub mod workspace;
