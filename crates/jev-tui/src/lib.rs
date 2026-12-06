@@ -1,3 +1,4 @@
+pub mod composer;
 pub mod diff;
 pub mod highlight;
 pub mod layout;
