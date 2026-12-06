@@ -8,6 +8,7 @@ pub mod diff;
 pub mod env;
 pub mod generation;
 pub mod grid;
+pub mod harness;
 pub mod lang;
 pub mod pattern;
 pub mod python_ast;
