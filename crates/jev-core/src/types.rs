@@ -1,0 +1,527 @@
+use indexmap::IndexMap;
+use serde::{Deserialize, Serialize, Serializer};
+use serde_json::Value;
+
+pub use jev_sdk::{Error, JsonObject, Result};
+
+pub fn js_number<S: Serializer>(
+    value: &f64,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    num(*value).serialize(serializer)
+}
+
+pub fn js_number_opt<S: Serializer>(
+    value: &Option<f64>,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    value.map(num).serialize(serializer)
+}
+
+#[must_use]
+pub fn num(value: f64) -> Value {
+    if value.is_finite() && value.fract() == 0.0 && value.abs() < 9.007_199_254_740_992e15 {
+        let text = format!("{value:.0}");
+        if let Ok(integer) = text.parse::<i64>() {
+            return Value::from(integer);
+        }
+    }
+    serde_json::Number::from_f64(value).map_or(Value::Null, Value::Number)
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum FieldKind {
+    String {
+        #[serde(rename = "allowEmpty", skip_serializing_if = "Option::is_none")]
+        allow_empty: Option<bool>,
+        #[serde(rename = "maxBytes", skip_serializing_if = "Option::is_none")]
+        max_bytes: Option<usize>,
+    },
+    Number {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        min: Option<f64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        max: Option<f64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        default: Option<f64>,
+    },
+    Boolean,
+    Enum {
+        choices: IndexMap<String, String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Field {
+    pub description: String,
+    #[serde(flatten)]
+    pub kind: FieldKind,
+}
+
+impl Field {
+    #[must_use]
+    pub fn string(description: &str) -> Self {
+        Self {
+            description: description.to_owned(),
+            kind: FieldKind::String {
+                allow_empty: None,
+                max_bytes: None,
+            },
+        }
+    }
+
+    #[must_use]
+    pub fn type_name(&self) -> &'static str {
+        match self.kind {
+            FieldKind::String { .. } => "string",
+            FieldKind::Number { .. } => "number",
+            FieldKind::Boolean => "boolean",
+            FieldKind::Enum { .. } => "enum",
+        }
+    }
+}
+
+pub type Fields = IndexMap<String, Field>;
+pub type ToolArgs = JsonObject;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ToolResult {
+    pub ok: bool,
+    pub output: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<JsonObject>,
+}
+
+impl ToolResult {
+    #[must_use]
+    pub fn ok(output: impl Into<String>) -> Self {
+        Self {
+            ok: true,
+            output: output.into(),
+            data: None,
+        }
+    }
+
+    #[must_use]
+    pub fn fail(output: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            output: output.into(),
+            data: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_data(mut self, data: JsonObject) -> Self {
+        self.data = Some(data);
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RepairKind {
+    UnitReplay,
+    CandidateReuse,
+    ModuleSubstitution,
+    UnitRegeneration,
+    ModuleRegeneration,
+    None,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolRepairRecord {
+    pub kind: RepairKind,
+    pub target: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forced: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cycle: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolRecord {
+    pub turn: u64,
+    pub tool: String,
+    pub args: ToolArgs,
+    pub result: ToolResult,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repair: Option<ToolRepairRecord>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RunStatus {
+    Completed,
+    Blocked,
+    Limited,
+    Cancelled,
+    Error,
+}
+
+impl RunStatus {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Blocked => "blocked",
+            Self::Limited => "limited",
+            Self::Cancelled => "cancelled",
+            Self::Error => "error",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Usage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnTiming {
+    pub turn: u64,
+    pub duration_ms: u64,
+    pub elapsed_ms: u64,
+    pub requests: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunResult {
+    pub id: String,
+    pub started_at: String,
+    pub ended_at: String,
+    pub duration_ms: u64,
+    pub turn_timings: Vec<TurnTiming>,
+    pub status: RunStatus,
+    pub summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_summary: Option<String>,
+    pub turns: u64,
+    pub requests: u64,
+    pub usage: Usage,
+    pub records: Vec<ToolRecord>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DecisionOption {
+    pub label: String,
+    #[serde(serialize_with = "js_number")]
+    pub probability: f64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionEventData {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub choice: Option<String>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "js_number_opt"
+    )]
+    pub confidence: Option<f64>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "js_number_opt"
+    )]
+    pub probability: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub questions: Option<u64>,
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<DecisionOption>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
+    #[serde(flatten)]
+    pub identity: DecisionIdentity,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub near_tie: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wave: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionIdentity {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slot: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub candidate: Option<u64>,
+}
+
+impl DecisionIdentity {
+    #[must_use]
+    pub fn merge(&self, other: &Self) -> Self {
+        Self {
+            field: other.field.clone().or_else(|| self.field.clone()),
+            phase: other.phase.clone().or_else(|| self.phase.clone()),
+            slot: other.slot.clone().or_else(|| self.slot.clone()),
+            unit: other.unit.clone().or_else(|| self.unit.clone()),
+            candidate: other.candidate.or(self.candidate),
+        }
+    }
+
+    #[must_use]
+    pub fn slot(slot: impl Into<String>) -> Self {
+        Self {
+            slot: Some(slot.into()),
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GridCursor {
+    pub row: u64,
+    pub column: u64,
+    pub offset: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GridProgress {
+    pub rows: u64,
+    pub columns: u64,
+    pub round: u64,
+    pub completed: u64,
+    pub total: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Decoder {
+    Grid,
+    Ast,
+    Choice,
+    Search,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AstProgress {
+    pub production: String,
+    pub slot: String,
+    pub symbols: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub candidate: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision_id: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TextProgress {
+    pub decoder: Decoder,
+    pub step: u64,
+    pub cursor: GridCursor,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grid: Option<GridProgress>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ast: Option<AstProgress>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScoredCell {
+    pub index: u64,
+    pub row: u64,
+    pub column: u64,
+    #[serde(serialize_with = "js_number")]
+    pub score: f64,
+    pub value: String,
+    pub probabilities: IndexMap<String, f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GridChange {
+    #[serde(flatten)]
+    pub progress: GridProgress,
+    pub cells: Vec<ScoredCell>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TextChange {
+    Replace { replace: String },
+    Grid { grid: GridChange },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TextEventData {
+    pub field: String,
+    pub bytes: u64,
+    pub done: bool,
+    pub change: Option<TextChange>,
+    #[serde(flatten)]
+    pub progress: TextProgress,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Limits {
+    pub turns: u64,
+    pub requests: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ResumeInfo {
+    pub from: String,
+    pub turns: u64,
+    pub requests: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StartData {
+    pub schema: u64,
+    pub prompt: String,
+    pub workspace: String,
+    pub decoder: String,
+    pub limits: Limits,
+    pub journal: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume: Option<ResumeInfo>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TurnData {
+    pub files: u64,
+    pub plan: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnEndData {
+    pub duration_ms: u64,
+    pub elapsed_ms: u64,
+    pub requests: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ActionData {
+    pub tool: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolStartData {
+    pub tool: String,
+    pub args: ToolArgs,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Stream {
+    Stdout,
+    Stderr,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolOutputData {
+    pub stream: Stream,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InputData {
+    pub instruction: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EndData {
+    pub status: RunStatus,
+    pub summary: String,
+    pub model_summary: Option<String>,
+    pub turns: u64,
+    pub requests: u64,
+    pub usage: Usage,
+    pub started_at: String,
+    pub ended_at: String,
+    pub duration_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+pub enum EventBody {
+    Start(StartData),
+    Turn(TurnData),
+    TurnEnd(TurnEndData),
+    Action(ActionData),
+    Decision(DecisionEventData),
+    Text(TextEventData),
+    ToolStart(ToolStartData),
+    ToolOutput(ToolOutputData),
+    ToolEnd(ToolRecord),
+    Input(InputData),
+    End(EndData),
+}
+
+impl EventBody {
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Start(_) => "start",
+            Self::Turn(_) => "turn",
+            Self::TurnEnd(_) => "turn_end",
+            Self::Action(_) => "action",
+            Self::Decision(_) => "decision",
+            Self::Text(_) => "text",
+            Self::ToolStart(_) => "tool_start",
+            Self::ToolOutput(_) => "tool_output",
+            Self::ToolEnd(_) => "tool_end",
+            Self::Input(_) => "input",
+            Self::End(_) => "end",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessEvent {
+    #[serde(flatten)]
+    pub body: EventBody,
+    pub run_id: String,
+    pub timestamp: String,
+    pub elapsed_ms: u64,
+    pub turn: u64,
+}
+
+#[must_use]
+pub fn string_of(value: Option<&Value>) -> String {
+    match value {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(text)) => text.clone(),
+        Some(other) => other.to_string(),
+    }
+}
+
+#[must_use]
+pub fn text_of(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Number(number) => number
+            .as_f64()
+            .map_or_else(|| number.to_string(), |float| num(float).to_string()),
+        Value::Null => "null".to_owned(),
+        other => other.to_string(),
+    }
+}

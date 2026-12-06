@@ -9,6 +9,18 @@ description = "The jev-code agent loop, tools, language generation and run journ
 publish = false
 
 [dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["std", "async-await-macro"] }
+indexmap = { version = "2", features = ["serde"] }
+jev-sdk = { path = "../jev-sdk" }
+
+
+
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "rt", "sync", "time"] }
 
 [lints]
 workspace = true
