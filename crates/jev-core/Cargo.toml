@@ -21,6 +21,7 @@ oxc_span = "0.133"
 
 
 regex = "1"
+rustix = { version = "1", features = ["process"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"

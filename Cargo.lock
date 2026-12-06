@@ -848,6 +848,7 @@ dependencies = [
  "oxc_parser",
  "oxc_span",
  "regex",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

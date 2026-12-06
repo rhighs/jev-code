@@ -1,6 +1,6 @@
-use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -12,7 +12,11 @@ use crate::python_ast::{parse_manifest, validate_python_project};
 use crate::types::{
     Error, Field, FieldKind, Result, Tool, ToolArgs, ToolContext, ToolEffect, ToolResult,
 };
-use crate::workspace::{list_workspace, resolve_workspace_path};
+use crate::workspace::list_workspace;
+
+mod bash;
+
+pub use bash::run_bash;
 
 fn check_signal(signal: &Signal) -> Result<()> {
     if signal.aborted() {
@@ -41,10 +45,13 @@ fn number(args: &ToolArgs, key: &str, fallback: u64) -> Result<u64> {
             value.is_finite() && value.fract() == 0.0 && value.abs() <= 9_007_199_254_740_991.0
         })
         .ok_or_else(|| Error::failed(format!("{key} must be an integer.")))?;
+    if value == 0.0 {
+        return Ok(0);
+    }
     value
         .to_string()
         .parse()
-        .map_err(|_| Error::failed("Invalid read range."))
+        .map_err(|_| Error::failed("Invalid numeric range."))
 }
 
 struct Staged {
@@ -63,7 +70,7 @@ impl Staged {
             .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         fs::create_dir_all(parent)?;
-        let existing = match fs::metadata(path) {
+        let existing = match fs::symlink_metadata(path) {
             Ok(info) if info.is_file() => Some(info.permissions()),
             Ok(_) => {
                 return Err(Error::failed(format!(
@@ -76,14 +83,11 @@ impl Staged {
         };
         let mut builder = tempfile::Builder::new();
         builder.prefix(".jev-").suffix(".tmp");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            builder.permissions(fs::Permissions::from_mode(0o644));
-        }
+        builder.permissions(fs::Permissions::from_mode(0o644));
         let mut temp = builder.tempfile_in(parent)?;
         if let Some(permissions) = &existing {
-            temp.as_file().set_permissions(permissions.clone())?;
+            temp.as_file()
+                .set_permissions(fs::Permissions::from_mode(permissions.mode() & 0o777))?;
         }
         temp.write_all(contents.as_bytes())?;
         temp.as_file().sync_all()?;
@@ -132,14 +136,7 @@ pub async fn atomic_write_all(entries: &[(PathBuf, String)], signal: &Signal) ->
             .map(|(path, contents)| Staged::new(path, contents, &signal, entries.len() > 1))
             .collect::<Result<Vec<_>>>()?;
         check_signal(&signal)?;
-        for index in 0..staged.len() {
-            if let Err(error) = staged[index].commit() {
-                for item in staged.iter().rev() {
-                    let _ = item.undo();
-                }
-                return Err(error);
-            }
-        }
+        commit_all(&mut staged)?;
         for item in staged {
             if let Some(backup) = item.backup {
                 fs::remove_file(backup)?;
@@ -149,6 +146,18 @@ pub async fn atomic_write_all(entries: &[(PathBuf, String)], signal: &Signal) ->
     })
     .await
     .map_err(|error| Error::failed(error.to_string()))?
+}
+
+fn commit_all(staged: &mut [Staged]) -> Result<()> {
+    for index in 0..staged.len() {
+        if let Err(error) = staged[index].commit() {
+            for item in staged.iter().rev() {
+                let _ = item.undo();
+            }
+            return Err(error);
+        }
+    }
+    Ok(())
 }
 
 #[must_use]
@@ -189,20 +198,14 @@ fn definition(
 
 #[must_use]
 pub fn built_in_tools() -> Vec<Tool> {
-    let mut content = Field::string("Exact UTF-8 content.");
+    let mut content = Field::string("Exact complete file contents, without presentation fences.");
     content.kind = FieldKind::String {
         allow_empty: Some(true),
         max_bytes: None,
     };
     let mut replacement = content.clone();
-    replacement.description = "Replacement text; may be empty.".to_owned();
-    let mut manifest = Field::string(
-        "JSON object mapping relative .py paths (identifier segments, no traversal) to their full UTF-8 content. The entire project is AST-validated (syntax, local imports resolve) before any file is written.",
-    );
-    manifest.kind = FieldKind::String {
-        allow_empty: None,
-        max_bytes: Some(256_000),
-    };
+    replacement.description = "Exact replacement text. Empty deletes old_text.".to_owned();
+    let manifest = Field::string("JSON manifest of relative .py paths to complete file contents.");
     vec![
         definition(
             "list_files",
@@ -241,7 +244,7 @@ pub fn built_in_tools() -> Vec<Tool> {
             ToolEffect::Write,
             "Atomically create or replace a UTF-8 file of any language. Creates parent directories.",
             &[
-                ("path", Field::string("File path to write.")),
+                ("path", Field::string("Destination file path.")),
                 ("content", content),
             ],
             Arc::new(|args, context| Box::pin(write_file(args, context))),
@@ -249,27 +252,77 @@ pub fn built_in_tools() -> Vec<Tool> {
         definition(
             "write_files",
             ToolEffect::Write,
-            "Write a multi-file Python project together: AST-validates every file and checks that all local imports resolve within the manifest before writing anything. Use for projects with multiple modules instead of separate write_file calls, so filenames and imports stay consistent.",
+            "Write a multi-module Python project (a package plus an entry script) as one validated set: all files or none. Use write_file for a single file.",
             &[("files", manifest)],
             Arc::new(|args, context| Box::pin(write_files(args, context))),
         ),
         definition(
             "edit_file",
             ToolEffect::Write,
-            "Replace one exact, unique substring in an existing file. Read the file first.",
+            "Replace exactly one occurrence of old_text. Fails if absent or ambiguous; read the file first.",
             &[
-                ("path", Field::string("File path to edit.")),
-                ("old_text", Field::string("Exact substring occurring once.")),
+                ("path", Field::string("Existing file path.")),
+                (
+                    "old_text",
+                    Field::string(
+                        "Exact text to replace, including whitespace; must occur exactly once.",
+                    ),
+                ),
                 ("new_text", replacement),
             ],
             Arc::new(|args, context| Box::pin(edit_file(args, context))),
         ),
         definition(
+            "bash",
+            ToolEffect::Shell,
+            "Execute any Bash command, including pipelines, scripts, installs, and tests. Observe the exit status and repair failures.",
+            &[
+                ("command", Field::string("Exact Bash command to execute.")),
+                (
+                    "cwd",
+                    Field::string("Working directory relative to workspace; use . for its root."),
+                ),
+                (
+                    "timeout_ms",
+                    numeric(
+                        "Timeout in milliseconds. Empty means 30000.",
+                        1.0,
+                        Some(600_000.0),
+                        30_000.0,
+                    ),
+                ),
+            ],
+            Arc::new(|args, context| {
+                Box::pin(async move {
+                    run_bash(
+                        text(args, "command")?,
+                        &(context.resolve_path)(text(args, "cwd")?)?,
+                        number(args, "timeout_ms", 30_000)?,
+                        &context.signal,
+                        32_000,
+                        context.on_output.as_ref(),
+                    )
+                    .await
+                })
+            }),
+        ),
+        definition(
             "set_plan",
             ToolEffect::Read,
-            "Publish a short plan or progress checklist.",
-            &[("plan", Field::string("Plan/checklist text."))],
-            Arc::new(|args, _| Box::pin(async move { Ok(ToolResult::ok(text(args, "plan")?)) })),
+            "Record or revise a short plan and progress. Adapt it when requirements or tool results change.",
+            &[(
+                "plan",
+                Field::string(
+                    "Current steps with their statuses, concrete next action, and known blockers.",
+                ),
+            )],
+            Arc::new(|args, _| {
+                Box::pin(async move {
+                    let plan = text(args, "plan")?;
+                    Ok(ToolResult::ok(plan)
+                        .with_data(serde_json::from_value(json!({"plan":plan}))?))
+                })
+            }),
         ),
     ]
 }
@@ -290,6 +343,9 @@ async fn read_file(args: &ToolArgs, context: &ToolContext) -> Result<ToolResult>
         return Err(Error::failed("Invalid read range."));
     }
     tokio::task::spawn_blocking(move || {
+        if !fs::symlink_metadata(&path)?.is_file() {
+            return Err(Error::failed("Can only read regular files."));
+        }
         let mut file = File::open(path)?;
         let info = file.metadata()?;
         if !info.is_file() {
@@ -310,48 +366,32 @@ async fn write_file(args: &ToolArgs, context: &ToolContext) -> Result<ToolResult
     atomic_write(&resolved, content, &context.signal).await?;
     Ok(
         ToolResult::ok(format!("Wrote {} bytes to {path}.", content.len())).with_data(
-            serde_json::from_value(json!({"path":path,"bytes":content.len()}))?,
+            serde_json::from_value(json!({"path":resolved,"bytes":content.len()}))?,
         ),
     )
 }
 
 async fn write_files(args: &ToolArgs, context: &ToolContext) -> Result<ToolResult> {
     let files = parse_manifest(text(args, "files")?)?;
-    let mut paths = IndexMap::new();
-    let mut seen = HashSet::new();
+    let mut entries = Vec::new();
+    let mut canonical = IndexMap::new();
     for path in files.keys() {
         let resolved = (context.resolve_path)(path)?;
-        let real = resolve_workspace_path(&context.workspace, path, false)?;
-        if !seen.insert(real) {
+        if let Some(prior) = canonical.insert(resolved.clone(), path) {
             return Err(Error::failed(format!(
-                "Manifest paths resolve to the same file: {path}"
+                "Manifest entries {prior} and {path} resolve to the same file."
             )));
         }
-        match tokio::fs::symlink_metadata(&resolved).await {
-            Ok(info) if !info.is_file() => {
-                return Err(Error::failed(format!(
-                    "Cannot write {path}: not a regular file."
-                )));
-            }
-            Ok(_) => (),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-            Err(error) => return Err(error.into()),
-        }
-        paths.insert(path.clone(), resolved);
+        entries.push((resolved, files[path].clone()));
     }
     validate_python_project(&files, &context.signal, None, &context.run_context).await?;
-    let entries = files
-        .iter()
-        .map(|(path, content)| (paths[path].clone(), content.clone()))
-        .collect::<Vec<_>>();
     atomic_write_all(&entries, &context.signal).await?;
     let bytes: usize = files.values().map(String::len).sum();
     let names = files.keys().cloned().collect::<Vec<_>>();
     Ok(ToolResult::ok(format!(
-        "Wrote {} files ({} bytes): {}.",
+        "Wrote {} files:\n{}",
         files.len(),
-        bytes,
-        names.join(", ")
+        names.join("\n")
     ))
     .with_data(serde_json::from_value(
         json!({"paths":names,"bytes":bytes}),
@@ -361,22 +401,51 @@ async fn write_files(args: &ToolArgs, context: &ToolContext) -> Result<ToolResul
 async fn edit_file(args: &ToolArgs, context: &ToolContext) -> Result<ToolResult> {
     let path = text(args, "path")?;
     let resolved = (context.resolve_path)(path)?;
+    let info = tokio::fs::symlink_metadata(&resolved).await?;
+    if !info.is_file() || info.len() > 2_000_000 {
+        return Err(Error::failed(
+            "Edit requires a regular file of at most 2MB.",
+        ));
+    }
     let before = text(args, "old_text")?;
     let after = text(args, "new_text")?;
     let content = String::from_utf8_lossy(&tokio::fs::read(&resolved).await?).into_owned();
     let first = content.find(before);
-    if before.is_empty()
-        || first.is_none_or(|first| {
-            content[first..]
-                .char_indices()
-                .skip(1)
-                .any(|(offset, _)| content[first + offset..].starts_with(before))
-        })
-    {
-        return Err(Error::failed("old_text must occur exactly once."));
+    if before.is_empty() || first.is_none() || first != content.rfind(before) {
+        return Err(Error::failed(
+            "old_text must occur exactly once; read the file and try a more specific edit.",
+        ));
     }
     let updated = content.replacen(before, after, 1);
     atomic_write(&resolved, &updated, &context.signal).await?;
-    Ok(ToolResult::ok(format!("Edited {path}."))
-        .with_data(serde_json::from_value(json!({"path":path}))?))
+    Ok(ToolResult::ok(format!("Edited {path}.")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_commit_restores_backups_and_removes_new_files() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let first = root.path().join("first.txt");
+        let new = root.path().join("new.txt");
+        let last = root.path().join("last.txt");
+        fs::write(&first, "first original")?;
+        fs::write(&last, "last original")?;
+        let signal = Signal::never();
+        let mut staged = vec![
+            Staged::new(&first, "changed", &signal, true)?,
+            Staged::new(&new, "new", &signal, true)?,
+            Staged::new(&last, "changed", &signal, true)?,
+        ];
+        fs::remove_file(staged[2].temp.path())?;
+        assert!(commit_all(&mut staged).is_err());
+        drop(staged);
+        assert_eq!(fs::read_to_string(first)?, "first original");
+        assert_eq!(fs::read_to_string(last)?, "last original");
+        assert!(!new.exists());
+        assert_eq!(fs::read_dir(root.path())?.count(), 2);
+        Ok(())
+    }
 }
