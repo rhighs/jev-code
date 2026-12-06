@@ -9,6 +9,7 @@ description = "The jev-code agent loop, tools, language generation and run journ
 publish = false
 
 [dependencies]
+crossterm = "0.29"
 futures-util = { version = "0.3", default-features = false, features = ["std", "async-await-macro"] }
 getrandom = "0.4"
 indexmap = { version = "2", features = ["serde"] }

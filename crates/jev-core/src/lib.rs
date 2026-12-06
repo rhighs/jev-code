@@ -1,6 +1,8 @@
+pub mod config;
 pub mod decide;
 pub mod decision_context;
 pub mod decisions;
+pub mod diff;
 pub mod env;
 pub mod generation;
 pub mod grid;
@@ -15,7 +17,9 @@ pub mod python_worker;
 pub mod run_context;
 pub mod structured_text;
 pub mod summary;
+pub mod terminal_style;
 pub mod text_plan;
+pub mod timing;
 pub mod types;
 pub mod vocab;
 pub mod workspace;

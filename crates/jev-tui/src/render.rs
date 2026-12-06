@@ -54,15 +54,7 @@ pub fn plural(count: impl Into<u64>, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
 
-pub fn duration(ms: u64) -> String {
-    if ms < 1000 {
-        return format!("{ms} ms");
-    }
-    if ms < 60_000 {
-        return format!("{:.1} s", ms as f64 / 1000.0);
-    }
-    format!("{} min {:.1} s", ms / 60_000, (ms % 60_000) as f64 / 1000.0)
-}
+pub use jev_core::timing::format_duration as duration;
 
 fn status_glyph(status: ToolStatus) -> Glyph {
     match status {
