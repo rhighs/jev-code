@@ -5,6 +5,7 @@ pub mod generation;
 pub mod grid;
 pub mod pattern;
 pub mod python_ast;
+pub mod python_builder;
 pub mod python_nodes;
 pub mod python_search;
 pub mod python_units;

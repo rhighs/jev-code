@@ -231,6 +231,11 @@ pub async fn check_candidate(
 }
 
 #[must_use]
+pub fn is_keyword(word: &str) -> bool {
+    KEYWORDS.split(' ').any(|keyword| keyword == word)
+}
+
+#[must_use]
 pub fn vocabulary(objective: &str) -> Vocab {
     let words = objective_words(objective);
     let keywords: HashSet<String> = KEYWORDS.split(' ').map(str::to_owned).collect();
