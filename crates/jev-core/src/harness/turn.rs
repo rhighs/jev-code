@@ -170,6 +170,7 @@ impl Run<'_> {
             fragments.push(record.result.output.clone());
         }
         let options = self.generation_options(generation::fragments_from(&fragments));
+        state = fit.state;
         state.insert("action".to_owned(), json!(action));
         if action == "finish" || action == "blocked" {
             return self.complete(&action, &state, &options).await;
@@ -192,7 +193,7 @@ impl Run<'_> {
                     return Ok(false);
                 }
             };
-        match self.execute_tool(&tool, &args).await {
+        match self.execute_tool(&tool, &args, &options).await {
             Err(error) if self.fatal(&error) => return Err(error),
             Err(error) => self.fail(&action, args, error.to_string()).await?,
             Ok(()) => {}
@@ -200,7 +201,12 @@ impl Run<'_> {
         Ok(false)
     }
 
-    async fn execute_tool(&mut self, tool: &Tool, args: &ToolArgs) -> Result<()> {
+    async fn execute_tool(
+        &mut self,
+        tool: &Tool,
+        args: &ToolArgs,
+        options: &GenerateOptions,
+    ) -> Result<()> {
         self.decisions.throw_if_aborted()?;
         let authorized = self
             .harness
@@ -256,7 +262,14 @@ impl Run<'_> {
             repair: None,
         };
         self.records.push(record.clone());
-        self.events.emit(EventBody::ToolEnd(record)).await
+        self.events.emit(EventBody::ToolEnd(record.clone())).await?;
+        if !record.result.ok && tool.effect == ToolEffect::Shell {
+            let repaired = self.repair_runtime_failure(record, tool, options).await?;
+            if let Some(last) = self.records.last_mut() {
+                *last = repaired;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn generation_options(&self, fragments: Vec<String>) -> GenerateOptions {
@@ -413,19 +426,8 @@ impl Run<'_> {
                 self.fail(action, ToolArgs::new(), format!("Completion rejected ({}/3): {reason}. Make a concrete implementation change or resolve a verification failure; repeating a successful command or revising the plan does not establish progress.", self.completion_rejections)).await?;
                 return Ok(self.rejection_limit(false));
             }
-            if let Some(verify) = &self.harness.options.verify {
-                let result = self
-                    .decisions
-                    .resources()
-                    .race(async {
-                        Ok(verify(self.context.workspace.clone())
-                            .await
-                            .unwrap_or_else(|error| super::Verification {
-                                ok: false,
-                                reason: format!("verifier threw: {error}"),
-                            }))
-                    })
-                    .await?;
+            if self.harness.options.verify.is_some() {
+                let result = self.verify_run(options).await?;
                 if !result.ok {
                     if self.verify_continuations >= 1 {
                         self.status = crate::types::RunStatus::Limited;

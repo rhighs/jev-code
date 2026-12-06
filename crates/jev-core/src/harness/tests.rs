@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::types::{EventBody, Field, Fields, ToolEffect, ToolResult};
 
-fn choose(label: &str, question: &Value) -> Value {
+pub(super) fn choose(label: &str, question: &Value) -> Value {
     let probabilities: Vec<_> = question["criteria"]
         .as_object()
         .unwrap()
@@ -17,7 +17,7 @@ fn choose(label: &str, question: &Value) -> Value {
     choice_answer(label, &probabilities)
 }
 
-fn options(
+pub(super) fn options(
     root: &std::path::Path,
     provider: Arc<dyn DecisionProvider>,
     tools: Vec<Tool>,
@@ -28,7 +28,7 @@ fn options(
     options
 }
 
-fn probe() -> Tool {
+pub(super) fn probe() -> Tool {
     Tool {
         name: "probe".to_owned(),
         description: "Inspect the requested result.".to_owned(),

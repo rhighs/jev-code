@@ -14,9 +14,12 @@ use crate::tools;
 use crate::types::{FieldKind, HarnessEvent, RunResult, RunStatus, Tool, ToolArgs, ToolRecord};
 
 mod events;
+mod repair;
 mod run;
 mod turn;
 
+#[cfg(test)]
+mod runtime_tests;
 #[cfg(test)]
 mod tests;
 
@@ -219,7 +222,7 @@ impl Harness {
             return Err(Error::failed(format!("Invalid tool: {}", tool.name)));
         }
         for (name, field) in &tool.fields {
-            if !FIELD_NAME.is_match(name) || field.description.is_empty() {
+            if !FIELD_NAME.is_match(name) {
                 return Err(Error::failed(format!("Invalid field {}.{name}", tool.name)));
             }
             match &field.kind {

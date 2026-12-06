@@ -30,6 +30,7 @@ pub(super) struct Run<'a> {
     pub completion_size_failures: usize,
     pub verify_continuations: usize,
     pub action_size_failures: usize,
+    pub repair_budget: super::repair::RepairBudget,
     started_at: String,
     timings: Vec<TurnTiming>,
     journal: Option<PathBuf>,
@@ -110,6 +111,7 @@ impl<'a> Run<'a> {
             completion_size_failures: 0,
             verify_continuations: 0,
             action_size_failures: 0,
+            repair_budget: super::repair::RepairBudget::default(),
             started_at,
             timings: Vec::new(),
             journal: None,
@@ -181,6 +183,7 @@ impl<'a> Run<'a> {
                 elapsed_ms: self.events.elapsed_ms(),
                 requests: self.decisions.requests().saturating_sub(requests),
             };
+            self.timings.push(timing.clone());
             self.events
                 .emit(EventBody::TurnEnd(TurnEndData {
                     duration_ms: timing.duration_ms,
@@ -188,7 +191,6 @@ impl<'a> Run<'a> {
                     requests: timing.requests,
                 }))
                 .await?;
-            self.timings.push(timing);
             if outcome? {
                 break;
             }
@@ -252,6 +254,7 @@ impl<'a> Run<'a> {
                 session.conversation.remove(0);
             }
         }
+        self.events.set_turn(self.turn);
         self.events
             .emit(EventBody::End(EndData {
                 status: result.status,

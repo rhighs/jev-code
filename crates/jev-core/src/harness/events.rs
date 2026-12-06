@@ -153,5 +153,5 @@ pub(super) fn timestamp() -> String {
 }
 
 pub(super) fn millis(started: Instant) -> u64 {
-    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    u64::try_from((started.elapsed().as_micros() + 500) / 1000).unwrap_or(u64::MAX)
 }
