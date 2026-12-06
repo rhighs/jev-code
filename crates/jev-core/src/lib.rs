@@ -11,6 +11,7 @@ pub mod grid;
 pub mod harness;
 pub mod lang;
 pub mod pattern;
+pub mod print;
 pub mod python_ast;
 pub mod python_builder;
 mod python_generation;
