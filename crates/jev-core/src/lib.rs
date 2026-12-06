@@ -4,6 +4,7 @@ pub mod decisions;
 pub mod env;
 pub mod generation;
 pub mod grid;
+pub mod lang;
 pub mod pattern;
 pub mod python_ast;
 pub mod python_builder;
