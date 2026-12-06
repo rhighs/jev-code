@@ -427,12 +427,12 @@ fn module_entries(
         .path_for(&run_context::attempt_scope(field, None, None, Some(target)))?
         .into_iter()
         .filter(|entry| {
-            !matches!(
+            !(matches!(
                 entry.question_key.as_str(),
                 "unit_count" | "package_name" | "module_count"
-            ) && !entry.question_key.starts_with("unit_")
-                && !(entry.question_key.starts_with("module_")
-                    && entry.question_key.ends_with("_name"))
+            ) || entry.question_key.starts_with("unit_")
+                || (entry.question_key.starts_with("module_")
+                    && entry.question_key.ends_with("_name")))
         })
         .collect())
 }
