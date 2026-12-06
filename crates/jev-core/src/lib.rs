@@ -20,6 +20,7 @@ pub mod python_search;
 pub mod python_units;
 pub mod python_worker;
 pub mod render_plain;
+pub mod replay;
 pub mod run_context;
 pub mod structured_text;
 pub mod summary;

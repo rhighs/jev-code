@@ -451,6 +451,7 @@ pub struct ResumeInfo {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StartData {
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub schema: u64,
     pub prompt: String,
     pub workspace: String,
@@ -504,6 +505,23 @@ pub struct InputData {
     pub instruction: String,
 }
 
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum JournalTimestamp {
+    Text(String),
+    Millis(u64),
+}
+
+impl From<String> for JournalTimestamp {
+    fn from(value: String) -> Self {
+        Self::Text(value)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EndData {
@@ -513,8 +531,8 @@ pub struct EndData {
     pub turns: u64,
     pub requests: u64,
     pub usage: Usage,
-    pub started_at: String,
-    pub ended_at: String,
+    pub started_at: JournalTimestamp,
+    pub ended_at: JournalTimestamp,
     pub duration_ms: u64,
 }
 

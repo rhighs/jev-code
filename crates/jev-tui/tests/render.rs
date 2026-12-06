@@ -15,21 +15,7 @@ fn mono() -> Theme {
 fn events() -> Vec<HarnessEvent> {
     include_str!("../../../test/fixtures/events-baseline.jsonl")
         .lines()
-        .map(|line| {
-            let mut value: Value = serde_json::from_str(line).map_err(|error| error.to_string())?;
-            if let Some(data) = value.get_mut("data").and_then(Value::as_object_mut)
-                && line.contains(r#""type":"start""#)
-            {
-                data.entry("schema").or_insert(json!(1));
-            }
-            if let Some(data) = value.get_mut("data").and_then(Value::as_object_mut)
-                && line.contains(r#""type":"end""#)
-            {
-                data.insert("startedAt".into(), json!("<ts>"));
-                data.insert("endedAt".into(), json!("<ts>"));
-            }
-            serde_json::from_value(value).map_err(|error| format!("{error}: {line}"))
-        })
+        .map(|line| serde_json::from_str(line).map_err(|error| format!("{error}: {line}")))
         .collect::<Result<_, _>>()
         .unwrap_or_else(|error| {
             assert!(error.is_empty(), "{error}");

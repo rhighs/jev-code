@@ -263,8 +263,8 @@ impl<'a> Run<'a> {
                 turns: result.turns,
                 requests: result.requests,
                 usage: result.usage,
-                started_at: result.started_at.clone(),
-                ended_at: result.ended_at.clone(),
+                started_at: result.started_at.clone().into(),
+                ended_at: result.ended_at.clone().into(),
                 duration_ms: result.duration_ms,
             }))
             .await?;
