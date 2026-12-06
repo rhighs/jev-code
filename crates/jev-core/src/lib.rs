@@ -1,3 +1,4 @@
+pub mod bash_ast;
 pub mod config;
 pub mod decide;
 pub mod decision_context;

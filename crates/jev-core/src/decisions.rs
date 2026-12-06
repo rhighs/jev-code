@@ -183,6 +183,61 @@ impl Decisions {
     }
 
     #[must_use]
+    pub fn public_session(&self, state: Arc<dyn Fn() -> State + Send + Sync>) -> DecisionSession {
+        let decisions = self.clone();
+        self.session.observe(Arc::new(move |result| {
+            let decisions = decisions.clone();
+            let state = Arc::clone(&state);
+            Box::pin(async move {
+                let mut event = DecisionEventData {
+                    model: result.model().to_owned(),
+                    ..DecisionEventData::default()
+                };
+                match result {
+                    jev_sdk::DecisionResult::Choice(result) => {
+                        event.identity = identity_of(&state());
+                        event.choice = Some(result.value);
+                        event.confidence = Some(result.confidence);
+                        event.options = Some(options(&result.alternatives));
+                    }
+                    jev_sdk::DecisionResult::Probability(result) => {
+                        event.identity = identity_of(&state());
+                        event.probability = Some(result.value);
+                    }
+                    jev_sdk::DecisionResult::Score(result) => {
+                        event.identity = identity_of(&state());
+                        event.choice = Some(crate::types::num(result.expected.round()).to_string());
+                        event.confidence = Some(result.confidence);
+                        event.options = Some(options(&result.alternatives));
+                    }
+                    jev_sdk::DecisionResult::ManyChoice(result) => {
+                        event.questions = Some(u64::try_from(result.questions).unwrap_or(u64::MAX));
+                    }
+                    jev_sdk::DecisionResult::Wave(result) => {
+                        event.identity = identity_of(&state());
+                        let wave = decisions.context.allocate_wave_id()?;
+                        for (slot, answer) in result.value {
+                            decisions
+                                .emit(DecisionEventData {
+                                    choice: Some(answer.choice),
+                                    confidence: Some(answer.confidence),
+                                    model: event.model.clone(),
+                                    options: Some(options(&answer.alternatives)),
+                                    identity: event.identity.merge(&DecisionIdentity::slot(slot)),
+                                    wave: Some(wave),
+                                    ..DecisionEventData::default()
+                                })
+                                .await?;
+                        }
+                        return Ok(());
+                    }
+                }
+                decisions.emit(event).await
+            })
+        }))
+    }
+
+    #[must_use]
     pub fn fork(&self, signal: &Signal) -> Self {
         Self {
             session: self.session.fork(Some(signal)),
@@ -831,5 +886,107 @@ mod tests {
         assert_eq!(wave_worst_case(1), 1);
         assert_eq!(wave_worst_case(4), 6);
         assert_eq!(wave_worst_case(5), 8);
+    }
+
+    #[tokio::test]
+    async fn public_session_preserves_scalar_events_and_shared_accounting() {
+        let provider = ScriptedProvider::new(vec![
+            response(json!({"verdict": jev_sdk::testing::noul_answer(0.7)})),
+            response(
+                json!({"rating": jev_sdk::testing::score_answer(&["low", "high"], &[0.2, 0.8])}),
+            ),
+        ]);
+        let (decisions, events) = decisions(provider);
+        let state: State = serde_json::from_value(
+            json!({"generation": {"field": "command", "phase": "bash_ast", "slot": "program"}}),
+        )
+        .unwrap();
+        let observed = state.clone();
+        let session = decisions.public_session(Arc::new(move || observed.clone()));
+        session.probability(&state, "likely").await.unwrap();
+        session
+            .score(&state, "rate", &["low".into(), "high".into()])
+            .await
+            .unwrap();
+        assert_eq!(decisions.requests(), 2);
+        let events = events.lock().unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].probability, Some(0.7));
+        assert_eq!(events[0].identity.slot.as_deref(), Some("program"));
+        assert_eq!(events[1].choice.as_deref(), Some("1"));
+        assert!(events[1].options.is_some());
+    }
+
+    #[tokio::test]
+    async fn public_session_many_choice_emits_questions_without_reading_identity() {
+        let answer = choice_answer("a", &[("a", 1.0), ("b", 0.0)]);
+        let provider = ScriptedProvider::new(vec![response(
+            json!({"first": answer.clone(), "second": answer}),
+        )]);
+        let (decisions, events) = decisions(provider);
+        let session =
+            decisions.public_session(Arc::new(|| panic!("many-choice must not read identity")));
+        let instructions = IndexMap::from([
+            ("first".into(), "choose first".into()),
+            ("second".into(), "choose second".into()),
+        ]);
+        session
+            .choose_many(
+                &State::new(),
+                &instructions,
+                &criteria(&[("a", "A"), ("b", "B")]),
+            )
+            .await
+            .unwrap();
+        assert_eq!(decisions.requests(), 1);
+        let events = events.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].questions, Some(2));
+        assert_eq!(events[0].model, "jev-test");
+        assert_eq!(events[0].identity, DecisionIdentity::default());
+    }
+
+    #[tokio::test]
+    async fn public_session_wave_emits_one_event_per_slot_with_one_wave_id() {
+        let answer = choice_answer("a", &[("a", 1.0), ("b", 0.0)]);
+        let provider = ScriptedProvider::new(vec![response(
+            json!({"first": answer.clone(), "second": answer}),
+        )]);
+        let (decisions, events) = decisions(provider);
+        let state: State = serde_json::from_value(
+            json!({"generation": {"field": "command", "phase": "bash_ast", "slot": "program"}}),
+        )
+        .unwrap();
+        let observed = state.clone();
+        let session = decisions.public_session(Arc::new(move || observed.clone()));
+        let criteria = criteria(&[("a", "A"), ("b", "B")]);
+        let questions = ["first", "second"]
+            .into_iter()
+            .map(|slot| {
+                (
+                    slot.into(),
+                    WaveQuestion {
+                        instruction: format!("choose {slot}"),
+                        criteria: criteria.clone(),
+                    },
+                )
+            })
+            .collect();
+        session.choose_wave(&state, &questions).await.unwrap();
+        assert_eq!(decisions.requests(), 1);
+        let events = events.lock().unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].wave, events[1].wave);
+        assert!(events[0].wave.is_some());
+        assert_eq!(events[0].identity.slot.as_deref(), Some("first"));
+        assert_eq!(events[1].identity.slot.as_deref(), Some("second"));
+        assert!(
+            events
+                .iter()
+                .all(|event| event.choice.as_deref() == Some("a")
+                    && event.confidence == Some(0.9)
+                    && event.options.is_some()
+                    && event.identity.field.as_deref() == Some("command"))
+        );
     }
 }
