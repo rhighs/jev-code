@@ -1,0 +1,166 @@
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use futures_util::future::{BoxFuture, FutureExt, select_all};
+use tokio_util::sync::CancellationToken;
+
+struct Node {
+    token: CancellationToken,
+    reason: OnceLock<String>,
+    deadline: Option<(Instant, u64)>,
+}
+
+impl Node {
+    fn fired(&self) -> bool {
+        self.token.is_cancelled() || self.deadline.is_some_and(|(at, _)| Instant::now() >= at)
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct Signal {
+    nodes: Arc<[Arc<Node>]>,
+}
+
+pub struct AbortController {
+    node: Arc<Node>,
+}
+
+impl Default for AbortController {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AbortController {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            node: Arc::new(Node {
+                token: CancellationToken::new(),
+                reason: OnceLock::new(),
+                deadline: None,
+            }),
+        }
+    }
+
+    #[must_use]
+    pub fn signal(&self) -> Signal {
+        Signal {
+            nodes: Arc::from([Arc::clone(&self.node)]),
+        }
+    }
+
+    pub fn abort(&self, reason: impl Into<String>) {
+        let _ = self.node.reason.set(reason.into());
+        self.node.token.cancel();
+    }
+
+    #[must_use]
+    pub fn aborted(&self) -> bool {
+        self.node.fired()
+    }
+}
+
+impl Signal {
+    #[must_use]
+    pub fn never() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn timeout(ms: u64) -> Self {
+        Self {
+            nodes: Arc::from([Arc::new(Node {
+                token: CancellationToken::new(),
+                reason: OnceLock::new(),
+                deadline: Some((Instant::now() + Duration::from_millis(ms), ms)),
+            })]),
+        }
+    }
+
+    #[must_use]
+    pub fn any(signals: &[&Signal]) -> Self {
+        let mut nodes: Vec<Arc<Node>> = Vec::new();
+        for signal in signals {
+            for node in signal.nodes.iter() {
+                if !nodes.iter().any(|existing| Arc::ptr_eq(existing, node)) {
+                    nodes.push(Arc::clone(node));
+                }
+            }
+        }
+        Self {
+            nodes: Arc::from(nodes),
+        }
+    }
+
+    #[must_use]
+    pub fn aborted(&self) -> bool {
+        self.nodes.iter().any(|node| node.fired())
+    }
+
+    #[must_use]
+    pub fn deadline_exceeded(&self) -> Option<u64> {
+        self.nodes.iter().find_map(|node| {
+            node.deadline
+                .filter(|(at, _)| Instant::now() >= *at && !node.token.is_cancelled())
+                .map(|(_, ms)| ms)
+        })
+    }
+
+    #[must_use]
+    pub fn deadline(&self) -> Option<Instant> {
+        self.nodes
+            .iter()
+            .filter_map(|node| node.deadline.map(|(at, _)| at))
+            .min()
+    }
+
+    #[must_use]
+    pub fn reason(&self) -> Option<String> {
+        self.nodes.iter().find(|node| node.fired()).map(|node| {
+            node.reason
+                .get()
+                .cloned()
+                .unwrap_or_else(|| "Run cancelled.".to_owned())
+        })
+    }
+
+    pub async fn cancelled(&self) {
+        let mut waits: Vec<BoxFuture<'_, ()>> = Vec::new();
+        for node in self.nodes.iter() {
+            waits.push(node.token.cancelled().boxed());
+            if let Some((at, _)) = node.deadline {
+                waits.push(tokio::time::sleep_until(at.into()).boxed());
+            }
+        }
+        if waits.is_empty() {
+            std::future::pending::<()>().await;
+        }
+        select_all(waits).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn any_fires_when_one_parent_aborts_and_keeps_its_reason() {
+        let first = AbortController::new();
+        let second = AbortController::new();
+        let joined = Signal::any(&[&first.signal(), &second.signal()]);
+        assert!(!joined.aborted());
+        second.abort("stop");
+        joined.cancelled().await;
+        assert!(joined.aborted());
+        assert_eq!(joined.reason().as_deref(), Some("stop"));
+        assert!(!first.aborted());
+    }
+
+    #[tokio::test]
+    async fn timeouts_report_deadline_exceeded() {
+        let signal = Signal::timeout(5);
+        signal.cancelled().await;
+        assert_eq!(signal.deadline_exceeded(), Some(5));
+    }
+}
