@@ -35,6 +35,7 @@ pub struct RepairOutcome {
     pub kind: RepairKind,
     pub decision_id: Option<u64>,
     pub forced: Option<String>,
+    pub notes: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -61,11 +62,16 @@ fn replay(input: &RepairReplay, path: Vec<DecisionPathEntry>, force: bool) -> Bu
     }
 }
 
-async fn preview(context: &RunContext, tree: &PythonNode, decisions: &Decisions) -> Result<String> {
+async fn preview(
+    context: &RunContext,
+    tree: &PythonNode,
+    decisions: &Decisions,
+    max_bytes: usize,
+) -> Result<String> {
     python_ast::unparse_python(
         &python_ast::preview_tree(tree, ""),
         decisions.signal(),
-        usize::MAX,
+        max_bytes,
         context,
     )
     .await
@@ -141,7 +147,7 @@ async fn progress(
                 step: u64::try_from(step).unwrap_or(u64::MAX),
                 cursor: grid::grid_cursor(&source),
                 grid: None,
-                bytes: None,
+                bytes: Some(u64::try_from(source.len()).unwrap_or(u64::MAX)),
                 ast: Some(AstProgress {
                     production: info.production,
                     slot: info.slot,
@@ -169,6 +175,7 @@ fn root_input(
         .unwrap_or_else(|| decisions.run_context().clone());
     let report_shared = Arc::clone(shared);
     let render_decisions = decisions.clone();
+    let max_bytes = shared.options.max_bytes;
     BuilderInput {
         decisions: decisions.clone(),
         peers,
@@ -176,7 +183,7 @@ fn root_input(
         render: Arc::new(move |body| {
             let context = render_context.clone();
             let decisions = render_decisions.clone();
-            Box::pin(async move { preview(&context, &module(body), &decisions).await })
+            Box::pin(async move { preview(&context, &module(body), &decisions, max_bytes).await })
         }),
         report: Arc::new(move |preview, info| {
             let shared = Arc::clone(&report_shared);
@@ -202,9 +209,6 @@ struct Hooks {
 }
 
 impl Hooks {
-    fn shared_decisions(&self) -> &Decisions {
-        &self.decisions
-    }
     fn input(
         &self,
         unit: &Unit,
@@ -213,6 +217,7 @@ impl Hooks {
         repair: Option<UnitRepair>,
         replay: Option<BuilderReplay>,
     ) -> BuilderInput {
+        let max_bytes = self.shared.options.max_bytes;
         let render_context = self.context.clone();
         let render_unit = unit.clone();
         let render_decisions = decisions.clone();
@@ -226,7 +231,7 @@ impl Hooks {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .insert(render_unit.name.clone(), body);
-            Box::pin(async move { preview(&context, &tree, &decisions).await })
+            Box::pin(async move { preview(&context, &tree, &decisions, max_bytes).await })
         });
         let shared = Arc::clone(&self.shared);
         let report_context = self.context.clone();
@@ -254,7 +259,7 @@ impl Hooks {
             let unit = report_unit.clone();
             let decisions = report_decisions.clone();
             Box::pin(async move {
-                let source = preview(&context, &module(units), &decisions).await?;
+                let source = preview(&context, &module(units), &decisions, max_bytes).await?;
                 progress(&shared, source, info, Some(unit), candidate).await
             })
         });
@@ -274,9 +279,9 @@ impl Hooks {
         CandidateSpec {
             name: unit.name.clone(),
             params: unit.params.clone(),
-            peers: self
-                .peers
+            peers: python_units::peers_of(unit.module.as_deref(), &self.peers)
                 .iter()
+                .filter(|peer| peer.name != unit.name)
                 .map(|peer| (peer.name.clone(), peer.arity))
                 .collect(),
             wants_return: python_search::wants_return(&unit.purpose),
@@ -318,7 +323,7 @@ impl UnitHooks for Hooks {
     async fn render(&self, unit: &Unit, body: &[PythonNode]) -> Result<String> {
         python_ast::unparse_python(
             &module(vec![unit.def_with(body.to_vec())]),
-            self.shared_decisions().signal(),
+            self.decisions.signal(),
             self.shared.options.max_bytes,
             &self.context,
         )
@@ -329,7 +334,7 @@ impl UnitHooks for Hooks {
         python_ast::diagnose_candidate(
             source,
             &self.spec(unit),
-            self.shared_decisions().signal(),
+            self.decisions.signal(),
             &self.context,
         )
         .await
@@ -347,7 +352,7 @@ impl UnitHooks for Hooks {
             "generation": {
                 "phase": "search", "slot": "candidate_score", "field": self.shared.field, "unit": unit.name, "candidate": candidate,
                 "purpose": unit.purpose, "arity": unit.arity, "params": unit.params,
-                "peers": self.peers, "candidateSource": source,
+                "peers": python_units::peers_of(unit.module.as_deref(), &self.peers), "candidateSource": source,
             },
         });
         let levels: Vec<String> = python_search::RUBRIC
@@ -358,7 +363,12 @@ impl UnitHooks for Hooks {
     }
 
     async fn report(&self, unit: &Unit, candidate: &Candidate) -> Result<()> {
-        if candidate.reason.is_none() && !candidate.kept {
+        if candidate.reason.is_none()
+            && !self
+                .context
+                .candidates_for(&self.target, &unit.name)?
+                .contains(&candidate.body)
+        {
             self.context.retain_candidates(
                 &self.target,
                 &unit.name,
@@ -454,7 +464,7 @@ async fn regenerate_unit(
     }) else {
         return Ok(false);
     };
-    let Some(forced) = input.forced.as_deref().filter(|forced| {
+    let Some(_) = input.forced.as_deref().filter(|forced| {
         entry
             .alternatives
             .iter()
@@ -494,7 +504,6 @@ async fn regenerate_unit(
         return Ok(false);
     }
     unit.body = body;
-    hooks.context.consume_alternative(id, forced)?;
     Ok(true)
 }
 
@@ -552,11 +561,15 @@ async fn finish(
         record_lines(context, target, target, &shared.field, &source, units)?;
         IndexMap::from([(target.to_owned(), source)])
     };
-    let shown = files
-        .get("main.py")
-        .or_else(|| files.values().next())
-        .cloned()
-        .unwrap_or_default();
+    let shown = if layout.is_some() {
+        let manifest = serde_json::to_string(&files)?;
+        if manifest.len() > shared.options.max_bytes {
+            return Err(Error::limit("Python project exceeds its byte budget."));
+        }
+        manifest
+    } else {
+        files.values().next().cloned().unwrap_or_default()
+    };
     shared
         .options
         .emit(TextUpdate {
@@ -571,12 +584,8 @@ async fn finish(
                 step: u64::try_from(shared.budget.load(Ordering::SeqCst)).unwrap_or(u64::MAX),
                 cursor: grid::grid_cursor(&shown),
                 grid: None,
-                bytes: None,
-                ast: Some(AstProgress {
-                    production: "complete".to_owned(),
-                    slot: "module".to_owned(),
-                    ..AstProgress::default()
-                }),
+                bytes: Some(u64::try_from(shown.len()).unwrap_or(u64::MAX)),
+                ast: None,
             }),
         })
         .await?;
@@ -592,15 +601,7 @@ pub async fn generate_python_ast_files(
     target: Option<&str>,
     repair: Option<&RepairReplay>,
 ) -> Result<PythonGeneration> {
-    let target = target
-        .or_else(|| {
-            state
-                .get("argumentsSoFar")
-                .and_then(|arguments| arguments.get("path"))
-                .and_then(Value::as_str)
-                .filter(|path| !path.is_empty())
-        })
-        .unwrap_or(field);
+    let target = target.unwrap_or_else(|| unit_cache_target(state, field));
     let context = options
         .context
         .clone()
@@ -634,8 +635,12 @@ pub async fn generate_python_ast_files(
         target: Some(target.to_owned()),
     });
     context.record_generation_task(target, &task_text, project)?;
-    let cached = python_units::load_unit_cache(&context, target, &task_text)?
-        .filter(|entry| entry.layout.is_some() == project);
+    let cached = if repair.is_some() {
+        context.units(target)?
+    } else {
+        python_units::load_unit_cache(&context, target, &task_text)?
+    }
+    .filter(|entry| entry.layout.is_some() == project);
     let reused = cached.is_some();
     let mut units: Vec<Unit> = cached
         .as_ref()
@@ -663,7 +668,7 @@ pub async fn generate_python_ast_files(
         ),
     )?;
     let mut root_scope = Scope::default();
-    if !reused {
+    if !reused && repair.is_none() {
         if project {
             layout = Some(python_units::decompose_layout(&root, &root_scope).await?);
         }
@@ -740,13 +745,20 @@ pub async fn generate_python_ast_files(
     {
         if regenerate_unit(&hooks, decisions, unit, input).await? {
             hooks.validated(unit, None)?;
-            repaired_unit = Some(unit.clone());
+            repaired_unit = Some(unit.name.clone());
             outcome = Some(RepairOutcome {
                 kind: RepairKind::UnitReplay,
                 decision_id: input.force_id,
                 forced: input.forced.clone(),
+                notes: Vec::new(),
             });
         } else {
+            if input.force_id.is_some() && !input.regenerate {
+                return Err(Error::failed(
+                    "The forced Python unit alternative could not be replayed.",
+                ));
+            }
+            repaired_unit = Some(unit.name.clone());
             unit.body.clear();
             hooks
                 .validated
@@ -762,6 +774,7 @@ pub async fn generate_python_ast_files(
                 kind: RepairKind::UnitRegeneration,
                 decision_id: None,
                 forced: None,
+                notes: Vec::new(),
             });
         }
     }
@@ -803,7 +816,25 @@ pub async fn generate_python_ast_files(
     )?;
     filled?;
     let mut body: Vec<PythonNode> = units.iter().map(Unit::def).collect();
-    root.block(&mut body, &root_scope, 0, "module_body").await?;
+    let replayed = root.block(&mut body, &root_scope, 0, "module_body").await;
+    if let Err(error) = replayed {
+        if repair.is_none_or(|input| {
+            input.module_path.is_none() || (input.unit.is_none() && input.force_id.is_some())
+        }) {
+            return Err(error);
+        }
+        body.truncate(units.len());
+        root = python_builder::create_builder(
+            Arc::clone(&shared),
+            root_input(
+                &shared,
+                decisions,
+                units.iter().map(Unit::peer).collect(),
+                None,
+            ),
+        )?;
+        root.block(&mut body, &root_scope, 0, "module_body").await?;
+    }
     let main = body.get(units.len()..).unwrap_or_default();
     let tree = module(python_units::assemble(main, &units));
     let files = finish(
@@ -816,16 +847,28 @@ pub async fn generate_python_ast_files(
         decisions,
     )
     .await?;
-    if let Some(repaired) = repaired_unit {
-        python_units::commit_repaired_unit(&context, target, &repaired, &units)?;
+    if let Some(name) = repaired_unit
+        && let Some(unit) = units.iter().find(|unit| unit.name == name)
+    {
+        python_units::commit_repaired_unit(&context, target, unit, &units)?;
+    }
+    if let Some(input) = repair
+        && let (Some(id), Some(forced)) = (input.force_id, &input.forced)
+    {
+        context.consume_alternative(id, forced)?;
     }
     if outcome.is_none()
         && repair.is_some_and(|input| input.unit.is_none() && input.module_path.is_some())
     {
         outcome = repair.map(|input| RepairOutcome {
-            kind: RepairKind::ModuleSubstitution,
+            kind: if input.force_id.is_some() {
+                RepairKind::ModuleSubstitution
+            } else {
+                RepairKind::ModuleRegeneration
+            },
             decision_id: input.force_id,
             forced: input.forced.clone(),
+            notes: Vec::new(),
         });
     }
     Ok(PythonGeneration { files, outcome })
@@ -841,7 +884,8 @@ pub async fn generate_python_ast(
         generate_python_ast_files(decisions, state, field, options, false, None, None).await?;
     generated
         .files
-        .get(field)
+        .values()
+        .next()
         .cloned()
         .ok_or_else(|| Error::failed("Python generation returned no source."))
 }
@@ -859,20 +903,39 @@ pub async fn generate_python_project(
     )
 }
 
+#[must_use]
+pub fn unit_cache_target<'a>(state: &'a State, field: &'a str) -> &'a str {
+    state
+        .get("argumentsSoFar")
+        .and_then(|arguments| arguments.get("path"))
+        .and_then(Value::as_str)
+        .filter(|path| !path.is_empty())
+        .unwrap_or(field)
+}
+
 pub async fn repair_python_failure(
     decisions: &Decisions,
     context: &RunContext,
     attribution: &FailureAttribution,
     options: &GenerateOptions,
 ) -> Result<Option<RepairedPython>> {
-    let Some(task) = context.generation_task_for(&attribution.target)? else {
+    let cache = context.units(&attribution.target)?;
+    let recorded = context.generation_task_for(&attribution.target)?;
+    let Some(task) = cache
+        .as_ref()
+        .map(|cache| cache.task.clone())
+        .or_else(|| recorded.as_ref().map(|task| task.task.clone()))
+    else {
         return Ok(None);
     };
-    let Some(cache) = context.units(&attribution.target)? else {
+    let project = cache.as_ref().is_some_and(|cache| cache.layout.is_some())
+        || recorded.is_some_and(|task| task.project);
+    if cache.is_none() && project {
         return Ok(None);
-    };
+    }
+    let snapshot = context.snapshot_run_state()?;
     let module_path = module_entries(context, &attribution.field, &attribution.target)?;
-    let state = json!({ "task": { "prompt": task.task, "turn": 0, "updates": [] }, "field": attribution.field });
+    let state = json!({ "task": { "prompt": task, "turn": 1, "updates": [] } });
     let state = state
         .as_object()
         .ok_or_else(|| Error::failed("Invalid Python repair state."))?;
@@ -891,88 +954,88 @@ pub async fn repair_python_failure(
         module_path.clone()
     };
     let mut notes = Vec::new();
-    if let Some(id) = attribution.decision_id
-        && let Some(entry) = attempt.iter().find(|entry| {
-            entry.decision_id == id && entry.near_tie && entry.kind == DecisionKind::Leaf
-        })
-    {
-        for forced in attribution.forced.iter().filter(|label| {
-            entry
-                .alternatives
-                .iter()
-                .any(|alternative| alternative.label == **label)
-        }) {
+    let entry = attribution
+        .decision_id
+        .and_then(|id| attempt.iter().find(|entry| entry.decision_id == id));
+    if let Some(entry) = entry {
+        if entry.kind == DecisionKind::Leaf && entry.near_tie {
+            for forced in &attribution.forced {
+                if !entry
+                    .alternatives
+                    .iter()
+                    .any(|alternative| alternative.label == *forced)
+                {
+                    notes.push(format!("alternative {forced} is no longer available"));
+                    continue;
+                }
+                let input = RepairReplay {
+                    unit: attribution.unit.clone(),
+                    path: attempt.clone(),
+                    force_id: Some(entry.decision_id),
+                    forced: Some(forced.clone()),
+                    module_path: Some(module_path.clone()),
+                    regenerate: false,
+                };
+                match generate_python_ast_files(
+                    decisions,
+                    state,
+                    &attribution.field,
+                    &options,
+                    project,
+                    Some(&attribution.target),
+                    Some(&input),
+                )
+                .await
+                {
+                    Ok(generated) => return Ok(Some(repaired(generated, notes))),
+                    Err(error) => {
+                        notes.push(error.to_string());
+                        context.restore_run_state(snapshot.clone())?;
+                    }
+                }
+            }
+        } else {
+            notes.push(
+                if entry.kind == DecisionKind::Leaf {
+                    "the failing leaf is not a near-tie; regenerate it"
+                } else {
+                    "the failing decision is structural; regenerate it"
+                }
+                .to_owned(),
+            );
+        }
+    } else {
+        notes.push("no replayable failing leaf was recorded".to_owned());
+    }
+    if let (Some(unit), Some(cache)) = (&attribution.unit, &cache) {
+        for body in context.candidates_for(&attribution.target, unit)? {
+            let Some(current) = cache.units.iter().find(|cached| cached.name == *unit) else {
+                continue;
+            };
+            if current.body.as_ref() == Some(&body) {
+                continue;
+            }
+            let mut reuse = cache.clone();
+            if let Some(cached) = reuse.units.iter_mut().find(|cached| cached.name == *unit) {
+                cached.body = Some(body);
+            }
+            context.set_units(&attribution.target, Some(reuse))?;
             let input = RepairReplay {
-                unit: attribution.unit.clone(),
-                path: attempt.clone(),
-                force_id: Some(id),
-                forced: Some(forced.clone()),
                 module_path: Some(module_path.clone()),
-                regenerate: false,
+                ..RepairReplay::default()
             };
             match generate_python_ast_files(
                 decisions,
                 state,
                 &attribution.field,
                 &options,
-                task.project,
+                project,
                 Some(&attribution.target),
                 Some(&input),
             )
             .await
             {
-                Ok(generated) => {
-                    context.consume_alternative(id, forced)?;
-                    return Ok(Some(RepairedPython {
-                        files: generated.files,
-                        outcome: generated.outcome.unwrap_or(RepairOutcome {
-                            kind: RepairKind::None,
-                            decision_id: None,
-                            forced: None,
-                        }),
-                    }));
-                }
-                Err(error) => notes.push(error.to_string()),
-            }
-        }
-    }
-    if let Some(unit) = &attribution.unit {
-        for (candidate, body) in context
-            .candidates_for(&attribution.target, unit)?
-            .iter()
-            .enumerate()
-        {
-            let Some(current) = cache.units.iter().find(|cached| cached.name == *unit) else {
-                continue;
-            };
-            if current.body.as_ref() == Some(body) {
-                continue;
-            }
-            let mut reuse = cache.clone();
-            if let Some(cached) = reuse.units.iter_mut().find(|cached| cached.name == *unit) {
-                cached.body = Some(body.clone());
-            }
-            context.set_units(&attribution.target, Some(reuse))?;
-            let generated = generate_python_ast_files(
-                decisions,
-                state,
-                &attribution.field,
-                &options,
-                task.project,
-                Some(&attribution.target),
-                Some(&RepairReplay {
-                    module_path: Some(module_path.clone()),
-                    ..RepairReplay::default()
-                }),
-            )
-            .await;
-            match generated {
-                Ok(generated) => {
-                    context.record_kept_candidate(
-                        &attribution.target,
-                        unit,
-                        u64::try_from(candidate).unwrap_or(u64::MAX),
-                    )?;
+                Ok(mut generated) => {
                     let units: Vec<Unit> = context
                         .units(&attribution.target)?
                         .map(|entry| {
@@ -991,76 +1054,65 @@ pub async fn repair_python_failure(
                             &units,
                         )?;
                     }
-                    return Ok(Some(RepairedPython {
-                        files: generated.files,
-                        outcome: RepairOutcome {
-                            kind: RepairKind::CandidateReuse,
-                            decision_id: None,
-                            forced: None,
-                        },
-                    }));
+                    generated.outcome = Some(RepairOutcome {
+                        kind: RepairKind::CandidateReuse,
+                        decision_id: None,
+                        forced: None,
+                        notes: Vec::new(),
+                    });
+                    return Ok(Some(repaired(generated, notes)));
                 }
                 Err(error) => {
                     notes.push(error.to_string());
-                    context.set_units(&attribution.target, Some(cache.clone()))?;
+                    context.restore_run_state(snapshot.clone())?;
                 }
             }
         }
     }
-    let generated = if attribution.unit.is_some() {
-        generate_python_ast_files(
-            decisions,
-            state,
-            &attribution.field,
-            &options,
-            task.project,
-            Some(&attribution.target),
-            Some(&RepairReplay {
-                unit: attribution.unit.clone(),
-                module_path: Some(module_path),
-                regenerate: true,
-                ..RepairReplay::default()
-            }),
-        )
-        .await
-    } else {
-        python_units::drop_unit_cache(context, &attribution.target)?;
-        generate_python_ast_files(
-            decisions,
-            state,
-            &attribution.field,
-            &options,
-            task.project,
-            Some(&attribution.target),
-            None,
-        )
-        .await
+    let input = RepairReplay {
+        unit: attribution.unit.clone(),
+        module_path: attribution.unit.as_ref().map(|_| module_path),
+        regenerate: true,
+        ..RepairReplay::default()
     };
-    match generated {
-        Ok(generated) => Ok(Some(RepairedPython {
-            files: generated.files,
-            outcome: generated.outcome.unwrap_or(RepairOutcome {
-                kind: RepairKind::ModuleRegeneration,
-                decision_id: None,
-                forced: None,
-            }),
-        })),
+    match generate_python_ast_files(
+        decisions,
+        state,
+        &attribution.field,
+        &options,
+        project,
+        Some(&attribution.target),
+        Some(&input),
+    )
+    .await
+    {
+        Ok(generated) => Ok(Some(repaired(generated, notes))),
         Err(error) => {
-            context.set_units(&attribution.target, Some(cache))?;
+            context.restore_run_state(snapshot)?;
             let unit = attribution.unit.as_deref().unwrap_or("module");
             let line = attribution
                 .line
                 .map(|line| format!(" at line {line}"))
                 .unwrap_or_default();
-            let notes = if notes.is_empty() {
-                String::new()
-            } else {
-                format!(" Earlier attempts: {}", notes.join(" | "))
-            };
             Err(Error::failed(format!(
-                "Python repair could not rebuild {unit} in {}{line}: {error}{notes}",
-                attribution.target
+                "Python repair could not rebuild {unit} in {}{line}: {error}. Earlier attempts: {}",
+                attribution.target,
+                notes.join(" | ")
             )))
         }
+    }
+}
+
+fn repaired(generated: PythonGeneration, notes: Vec<String>) -> RepairedPython {
+    let mut outcome = generated.outcome.unwrap_or(RepairOutcome {
+        kind: RepairKind::ModuleRegeneration,
+        decision_id: None,
+        forced: None,
+        notes: Vec::new(),
+    });
+    outcome.notes.extend(notes);
+    RepairedPython {
+        files: generated.files,
+        outcome,
     }
 }

@@ -37,7 +37,7 @@ pub fn provider(script: Vec<Value>) -> Arc<ScriptedProvider> {
             .ok_or_else(|| ApiError::Config("Invalid fixture questions".to_owned()))?
         {
             let generation = &state["generation"];
-            let slot = if key == "selection" {
+            let slot = if key == "selection" || question["type"] == "score" {
                 generation["slot"].as_str().unwrap_or_default()
             } else {
                 key
@@ -45,8 +45,9 @@ pub fn provider(script: Vec<Value>) -> Arc<ScriptedProvider> {
             let entry = script
                 .iter()
                 .position(|entry| {
-                    entry["slot"] == slot
-                        && entry.get("unit") == generation.get("unit")
+                    entry.get("slot").is_none_or(|value| *value == slot)
+                        && (entry.get("slot").is_none()
+                            || entry.get("unit") == generation.get("unit"))
                         && entry
                             .get("candidate")
                             .is_none_or(|candidate| Some(candidate) == generation.get("candidate"))
@@ -105,10 +106,11 @@ pub fn provider(script: Vec<Value>) -> Arc<ScriptedProvider> {
                 }
             };
             let chosen = label(&entry["answer"])?;
-            assert!(
-                criteria.contains_key(&chosen),
-                "Unavailable {chosen} for {slot}: {criteria:?}"
-            );
+            if !criteria.contains_key(&chosen) {
+                return Err(ApiError::Config(format!(
+                    "Unavailable {chosen} for {slot}: {criteria:?}"
+                )));
+            }
             let other = entry.get("runnerUp").map(label).transpose()?;
             let distribution: Vec<(&str, f64)> = criteria
                 .keys()

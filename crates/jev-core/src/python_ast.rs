@@ -1,6 +1,6 @@
 pub use crate::python_generation::{
     PythonGeneration, RepairOutcome, RepairReplay, RepairedPython, generate_python_ast,
-    generate_python_ast_files, generate_python_project, repair_python_failure,
+    generate_python_ast_files, generate_python_project, repair_python_failure, unit_cache_target,
 };
 use std::collections::HashSet;
 use std::path::Path;
