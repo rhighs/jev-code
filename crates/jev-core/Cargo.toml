@@ -1,0 +1,14 @@
+[package]
+name = "jev-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The jev-code agent loop, tools, language generation and run journals."
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

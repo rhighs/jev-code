@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SGCONFIG = ROOT / ".ast-grep/sgconfig.yml"
+SKIP_EXTS = {".md", ".png", ".lock", ".sse", ".jsonl"}
+SKIP_NAMES = {"LICENSE", "Cargo.lock"}
+
+
+def find_toml_comments(text: str) -> list[tuple[int, int]]:
+    hits: list[tuple[int, int]] = []
+    i = 0
+    n = len(text)
+    line = 1
+    col = 1
+    state = "normal"
+
+    while i < n:
+        ch = text[i]
+        if state == "normal":
+            if text.startswith('"""', i):
+                state = "multiline_basic"
+                i += 3
+                col += 3
+                continue
+            if text.startswith("'''", i):
+                state = "multiline_literal"
+                i += 3
+                col += 3
+                continue
+            if ch == '"':
+                state = "basic"
+                i += 1
+                col += 1
+                continue
+            if ch == "'":
+                state = "literal"
+                i += 1
+                col += 1
+                continue
+            if ch == "#":
+                hits.append((line, col))
+                while i < n and text[i] != "\n":
+                    i += 1
+                continue
+        elif state == "basic":
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                col += 2
+                continue
+            if ch == '"':
+                state = "normal"
+        elif state == "literal":
+            if ch == "'":
+                state = "normal"
+        elif state == "multiline_basic":
+            if ch == "\\" and i + 1 < n:
+                if text[i + 1] == "\n":
+                    line += 1
+                    col = 1
+                else:
+                    col += 2
+                i += 2
+                continue
+            if text.startswith('"""', i):
+                state = "normal"
+                i += 3
+                col += 3
+                continue
+        elif state == "multiline_literal":
+            if text.startswith("'''", i):
+                state = "normal"
+                i += 3
+                col += 3
+                continue
+
+        if ch == "\n":
+            line += 1
+            col = 1
+        else:
+            col += 1
+        i += 1
+
+    return hits
+
+
+def find_powershell_comments(text: str) -> list[tuple[int, int]]:
+    hits: list[tuple[int, int]] = []
+    i = 0
+    n = len(text)
+    line = 1
+    col = 1
+    state = "normal"
+
+    while i < n:
+        ch = text[i]
+        if state == "normal":
+            if text.startswith("<#", i):
+                hits.append((line, col))
+                state = "block_comment"
+                i += 2
+                col += 2
+                continue
+            if ch == '"':
+                state = "double"
+                i += 1
+                col += 1
+                continue
+            if ch == "'":
+                state = "single"
+                i += 1
+                col += 1
+                continue
+            if ch == "#":
+                hits.append((line, col))
+                while i < n and text[i] != "\n":
+                    i += 1
+                continue
+        elif state == "block_comment":
+            if text.startswith("#>", i):
+                state = "normal"
+                i += 2
+                col += 2
+                continue
+        elif state == "double":
+            if ch == "`" and i + 1 < n:
+                if text[i + 1] == "\n":
+                    line += 1
+                    col = 1
+                else:
+                    col += 2
+                i += 2
+                continue
+            if ch == '"':
+                state = "normal"
+        elif state == "single":
+            if text.startswith("''", i):
+                i += 2
+                col += 2
+                continue
+            if ch == "'":
+                state = "normal"
+
+        if ch == "\n":
+            line += 1
+            col = 1
+        else:
+            col += 1
+        i += 1
+
+    return hits
+
+
+def find_dockerfile_comments(text: str) -> list[tuple[int, int]]:
+    hits: list[tuple[int, int]] = []
+    directive_zone = True
+    for idx, line in enumerate(text.splitlines(), start=1):
+        stripped = line.lstrip(" \t")
+        if stripped.startswith("#"):
+            if directive_zone and re.match(r"^#\s*(syntax|escape)\s*=", stripped, re.IGNORECASE):
+                continue
+            hits.append((idx, len(line) - len(stripped) + 1))
+        elif stripped:
+            directive_zone = False
+    return hits
+
+
+def shebang_ext(path: pathlib.Path) -> str | None:
+    try:
+        first_line = path.read_bytes().split(b"\n", 1)[0].decode("utf-8", errors="ignore")
+    except OSError:
+        return None
+    if not first_line.startswith("#!"):
+        return None
+    if "python" in first_line:
+        return "py"
+    if "sh" in first_line:
+        return "sh"
+    return None
+
+
+def target_files(argv: list[str]) -> list[pathlib.Path]:
+    if argv:
+        return [pathlib.Path(a) for a in argv]
+    tracked = subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True).splitlines()
+    return [ROOT / item for item in tracked]
+
+
+def main(argv: list[str]) -> int:
+    if shutil.which("ast-grep") is None:
+        print("ast-grep is required to run script/check-comments", file=sys.stderr)
+        return 1
+
+    files = [
+        p
+        for p in target_files(argv)
+        if p.is_file() and p.suffix not in SKIP_EXTS and p.name not in SKIP_NAMES
+    ]
+    if not files:
+        return 0
+
+    status = 0
+    sg_files: list[str] = []
+    extless_files: list[tuple[pathlib.Path, str]] = []
+
+    for path in files:
+        if path.suffix == ".toml":
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for line_no, col_no in find_toml_comments(text):
+                print(
+                    f"{path}:{line_no}:{col_no}: error[no-comments-toml]: Comments are banned (GEN-CS-001).",
+                    file=sys.stderr,
+                )
+                status = 1
+        elif path.suffix in {".ps1", ".psm1", ".psd1"}:
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for line_no, col_no in find_powershell_comments(text):
+                print(
+                    f"{path}:{line_no}:{col_no}: error[no-comments-powershell]: Comments are banned (GEN-CS-001).",
+                    file=sys.stderr,
+                )
+                status = 1
+        elif path.name == "Dockerfile" or path.suffix == ".Dockerfile":
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for line_no, col_no in find_dockerfile_comments(text):
+                print(
+                    f"{path}:{line_no}:{col_no}: error[no-comments-dockerfile]: Comments are banned (GEN-CS-001).",
+                    file=sys.stderr,
+                )
+                status = 1
+        elif "." not in path.name:
+            ext = shebang_ext(path)
+            if ext is not None:
+                extless_files.append((path, ext))
+        else:
+            sg_files.append(str(path))
+
+    if sg_files:
+        res = subprocess.run(
+            ["ast-grep", "scan", "-c", str(SGCONFIG), "--report-style", "short", *sg_files],
+            cwd=ROOT,
+        )
+        if res.returncode != 0:
+            status = 1
+
+    if extless_files:
+        with tempfile.TemporaryDirectory() as tmp:
+            for path, ext in extless_files:
+                proxy = pathlib.Path(tmp) / f"script.{ext}"
+                shutil.copyfile(path, proxy)
+                res = subprocess.run(
+                    ["ast-grep", "scan", "-c", str(SGCONFIG), "--report-style", "short", str(proxy)],
+                    capture_output=True,
+                    text=True,
+                )
+                proxy.unlink(missing_ok=True)
+                if res.returncode != 0:
+                    output = (res.stdout + res.stderr).replace(str(proxy), str(path))
+                    sys.stderr.write(output)
+                    status = 1
+
+    return status
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

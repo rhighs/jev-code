@@ -1,0 +1,7 @@
+ruleDirs:
+  - rules
+languageGlobs:
+  json:
+    - "*.jsonc"
+  bash:
+    - "*.zsh"

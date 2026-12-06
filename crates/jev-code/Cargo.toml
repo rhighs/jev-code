@@ -1,0 +1,18 @@
+[package]
+name = "jev-code"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Jev Code, a terminal coding agent built on typed Jev decisions."
+publish = false
+
+[[bin]]
+name = "jev-code"
+path = "src/main.rs"
+
+[dependencies]
+
+[lints]
+workspace = true

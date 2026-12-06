@@ -1,32 +1,47 @@
-name: CI
+name: ci
+
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUSTFLAGS: -D warnings
+
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  check:
+    name: check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          bun-version: 1.4.4
-      - uses: actions/setup-python@v5
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
-          python-version: '3.12'
-      - run: bun install --frozen-lockfile
-      - run: bash -n install.sh
-      - run: bun run typecheck
-      - run: bun run test
-      - run: bun run build
-      - run: bun run build:binary
-      - run: ./dist/jev-code --help
-  package-contract:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.4
-      - run: bun install --frozen-lockfile
-      - run: bun run test:package
+          toolchain: "1.93.1"
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - name: Install check tools
+        run: |
+          set -euo pipefail
+          pipx install ast-grep-cli==0.51.3
+          if ! command -v shellcheck >/dev/null; then brew install shellcheck; fi
+          cargo install --locked cargo-deny@0.20.2
+      - run: ./script/check
+      - run: cargo build --locked --release -p jev-code
+      - run: ./target/release/jev-code --help

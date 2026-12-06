@@ -2,8 +2,6 @@
 set -euo pipefail
 unset TYPESAFE_API_KEY
 
-# Installs a prebuilt Bun standalone binary from GitHub Releases into user-owned directories.
-# No sudo, runtime, package manager, or API key is required.
 fail() { printf 'Jev Code: %s\n' "$*" >&2; exit 1; }
 for tool in curl mktemp; do command -v "$tool" >/dev/null || fail "Missing required tool: $tool"; done
 if command -v sha256sum >/dev/null; then sha='sha256sum';
@@ -59,8 +57,6 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 fetch() { curl --proto '=https' --tlsv1.2 -fsSL --retry 2 --connect-timeout 10 --max-time 180 "$1" -o "$2"; }
 
-# `mv src existing-symlink-to-dir` follows the destination on both GNU and BSD mv. `-T` (GNU) and
-# `-h` (BSD) make it replace the symlink itself, and rename(2) keeps the swap atomic.
 if mv --version >/dev/null 2>&1; then
   replace_symlink() { mv -fT "$1" "$2"; }
 else
@@ -101,7 +97,7 @@ for old_release in "$install_root"/releases/*; do
   if [ "$old_release" != "$release" ] && [ "$old_release" != "$previous_release" ] && [ -f "$old_release/.jev-release" ]; then rm -rf "$old_release"; fi
 done
 printf '\nInstalled Jev Code: %s\nRun: %s\n' "$launcher" "$launcher"
-case ":$PATH:" in *":$bin_root:"*) ;; *) printf 'For this shell: export PATH=%q:"$PATH"\n' "$bin_root" ;; esac
+case ":$PATH:" in *":$bin_root:"*) ;; *) printf 'For this shell: export PATH=%q:"%s"\n' "$bin_root" "\$PATH" ;; esac
 if ! command -v python3 >/dev/null || ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null; then
   printf 'Python AST generation needs Python 3.9+ (python3 on PATH). Bash and installed adapters work without it.\n'
 fi
