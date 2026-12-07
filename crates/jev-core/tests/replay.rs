@@ -624,3 +624,52 @@ async fn resumed_replay_shows_marker_and_seeds_request_counter() -> Result<()> {
     assert!(out.text()?.contains("10/512 requests"));
     Ok(())
 }
+
+#[tokio::test]
+async fn text_events_write_one_byte_count_for_tokens_and_ast_and_replay_source() -> Result<()> {
+    let workspace = tempfile::tempdir()?;
+    let path = workspace.path().join("text.jsonl");
+    let mut events = Vec::new();
+    for decoder in ["grid", "ast"] {
+        let mut value = json!({"field":"content","bytes":5,"done":false,"change":{"replace":"hello"},"decoder":decoder,"step":1,"cursor":{"row":0,"column":5,"offset":5}});
+        if decoder == "ast" {
+            value["ast"] = json!({"production":"Expr","slot":"body","symbols":[]});
+        }
+        let mut event = event("text", value, 1)?;
+        if let EventBody::Text(data) = &mut event.body {
+            data.progress.bytes = Some(5);
+        }
+        let encoded = serde_json::to_string(&event)?;
+        assert_eq!(encoded.matches("\"bytes\"").count(), 1);
+        events.push(event);
+    }
+    write_journal(&path, &events).await?;
+    let decoded = replay::read_journal(&path).await?;
+    assert_eq!(decoded.len(), 2);
+    for event in &decoded {
+        assert!(
+            matches!(&event.body, EventBody::Text(data) if data.bytes == 5 && data.progress.bytes.is_none())
+        );
+        let mut state = Transcript::new();
+        state.apply(event);
+        assert_eq!(
+            state.live.as_ref().and_then(|live| live.source.as_deref()),
+            Some("hello")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn baseline_text_events_round_trip_byte_for_byte() -> Result<()> {
+    let mut count = 0;
+    for line in include_str!("../../../test/fixtures/events-baseline.jsonl").lines() {
+        let event: HarnessEvent = serde_json::from_str(line)?;
+        if matches!(event.body, EventBody::Text(_)) {
+            assert_eq!(serde_json::to_string(&event)?, line);
+            count += 1;
+        }
+    }
+    assert!(count > 0);
+    Ok(())
+}

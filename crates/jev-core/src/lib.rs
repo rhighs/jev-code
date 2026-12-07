@@ -6,6 +6,7 @@ pub mod decision_context;
 pub mod decisions;
 pub mod diff;
 pub mod env;
+pub mod eval;
 pub mod generation;
 pub mod grid;
 pub mod harness;

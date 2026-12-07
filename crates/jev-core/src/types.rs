@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use indexmap::IndexMap;
+use serde::ser::{SerializeMap, SerializeStruct};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 
@@ -409,7 +410,19 @@ pub struct ScoredCell {
     #[serde(serialize_with = "js_number")]
     pub score: f64,
     pub value: String,
+    #[serde(serialize_with = "js_probabilities")]
     pub probabilities: IndexMap<String, f64>,
+}
+
+fn js_probabilities<S: Serializer>(
+    probabilities: &IndexMap<String, f64>,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    let mut map = serializer.serialize_map(Some(probabilities.len()))?;
+    for (label, probability) in probabilities {
+        map.serialize_entry(label, &num(*probability))?;
+    }
+    map.end()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -432,8 +445,19 @@ pub struct TextEventData {
     pub bytes: u64,
     pub done: bool,
     pub change: Option<TextChange>,
-    #[serde(flatten)]
+    #[serde(flatten, serialize_with = "event_progress")]
     pub progress: TextProgress,
+}
+
+fn event_progress<S: Serializer>(
+    progress: &TextProgress,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    TextProgress {
+        bytes: None,
+        ..progress.clone()
+    }
+    .serialize(serializer)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -571,7 +595,7 @@ impl EventBody {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessEvent {
     #[serde(flatten)]
@@ -580,6 +604,31 @@ pub struct HarnessEvent {
     pub timestamp: String,
     pub elapsed_ms: u64,
     pub turn: u64,
+}
+
+impl Serialize for HarnessEvent {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        let mut event = serializer.serialize_struct("HarnessEvent", 6)?;
+        event.serialize_field("type", self.body.name())?;
+        event.serialize_field("runId", &self.run_id)?;
+        event.serialize_field("timestamp", &self.timestamp)?;
+        event.serialize_field("elapsedMs", &self.elapsed_ms)?;
+        event.serialize_field("turn", &self.turn)?;
+        match &self.body {
+            EventBody::Start(data) => event.serialize_field("data", data)?,
+            EventBody::Turn(data) => event.serialize_field("data", data)?,
+            EventBody::TurnEnd(data) => event.serialize_field("data", data)?,
+            EventBody::Decision(data) => event.serialize_field("data", data)?,
+            EventBody::Action(data) => event.serialize_field("data", data)?,
+            EventBody::Text(data) => event.serialize_field("data", data)?,
+            EventBody::ToolStart(data) => event.serialize_field("data", data)?,
+            EventBody::ToolOutput(data) => event.serialize_field("data", data)?,
+            EventBody::ToolEnd(data) => event.serialize_field("data", data)?,
+            EventBody::Input(data) => event.serialize_field("data", data)?,
+            EventBody::End(data) => event.serialize_field("data", data)?,
+        }
+        event.end()
+    }
 }
 
 #[must_use]
