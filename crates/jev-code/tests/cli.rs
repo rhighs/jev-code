@@ -1,5 +1,41 @@
 use std::process::Command;
 
+#[cfg(unix)]
+fn pty(mode: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let output = Command::new("python3")
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .arg(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pty.py"))
+        .arg(env!("CARGO_BIN_EXE_jev-code"))
+        .arg(mode)
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn interactive_json_keeps_stdout_clean_and_restores_the_terminal()
+-> Result<(), Box<dyn std::error::Error>> {
+    pty("redirected")
+}
+
+#[cfg(unix)]
+#[test]
+fn interactive_terminal_draws_and_restores() -> Result<(), Box<dyn std::error::Error>> {
+    pty("terminal")
+}
+
+#[cfg(unix)]
+#[test]
+fn cursor_query_timeout_restores_the_terminal() -> Result<(), Box<dyn std::error::Error>> {
+    pty("timeout")
+}
+
 #[test]
 fn binary_help_and_version_work_without_a_key() -> Result<(), Box<dyn std::error::Error>> {
     let help = Command::new(env!("CARGO_BIN_EXE_jev-code"))

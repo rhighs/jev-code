@@ -995,6 +995,7 @@ dependencies = [
  "jev-core",
  "pulldown-cmark",
  "ratatui",
+ "rustix",
  "serde_json",
  "syntect",
  "two-face",
