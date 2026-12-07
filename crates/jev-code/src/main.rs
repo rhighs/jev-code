@@ -1,4 +1,5 @@
 mod args;
+mod eval;
 mod replay;
 mod session;
 
@@ -224,6 +225,7 @@ async fn execute() -> Result<u8> {
         Some("login") => return login(&environment),
         Some("logout") => return logout(&environment),
         Some("provider") => return Err(Error::failed("Unknown command: provider.")),
+        Some("eval") => return eval::run(&argv[2..], &environment).await,
         Some("replay") => {
             return replay::run(
                 &argv[2..],
@@ -307,6 +309,17 @@ async fn execute() -> Result<u8> {
         .map_or(options.search_width, |value| value as usize);
     if args.no_journal {
         options.journal_directory = JournalDirectory::Disabled;
+    }
+    if interactive && args.json {
+        options.on_event = Some(Arc::new(|event| {
+            Box::pin(async move {
+                let mut stdout = std::io::stdout().lock();
+                serde_json::to_writer(&mut stdout, &event)?;
+                writeln!(stdout)?;
+                stdout.flush()?;
+                Ok(())
+            })
+        }));
     }
     if interactive {
         session::run(

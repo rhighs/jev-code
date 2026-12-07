@@ -61,7 +61,7 @@ pub struct Args {
     pub words: Vec<String>,
 }
 
-fn positive(text: &str) -> Result<u64, String> {
+pub fn positive(text: &str) -> Result<u64, String> {
     if !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()) {
         return text
             .parse::<u64>()

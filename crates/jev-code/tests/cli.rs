@@ -170,3 +170,51 @@ fn removed_commands_and_options_fail_with_exit_one() -> Result<(), Box<dyn std::
     }
     Ok(())
 }
+
+#[test]
+fn eval_flags_and_comparison_work_without_a_key() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    for (argv, message) in [
+        (vec!["eval", "--help"], "eval [task]"),
+        (vec!["eval", "list"], "guessing-game"),
+    ] {
+        let output = isolated(root.path()).args(argv).output()?;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8(output.stdout)?.contains(message));
+    }
+    for (argv, message) in [
+        (vec!["eval", "a", "b"], "Use eval [task]"),
+        (vec!["eval", "compare", "a"], "Use eval compare"),
+        (
+            vec!["eval", "--search-width", "9"],
+            "--search-width must be 1-8",
+        ),
+        (vec!["eval", "--search-width", "0"], "positive integer"),
+        (
+            vec![
+                "eval",
+                "task",
+                "--eval-out",
+                "records",
+                "--search-width",
+                "2",
+            ],
+            "No API key",
+        ),
+    ] {
+        let output = isolated(root.path()).args(argv).output()?;
+        assert_eq!(output.status.code(), Some(1));
+        assert!(String::from_utf8(output.stderr)?.contains(message));
+    }
+    std::fs::write(root.path().join("a.json"), "[]")?;
+    std::fs::write(root.path().join("b.json"), "[]")?;
+    let output = isolated(root.path())
+        .args(["eval", "compare", "a.json", "b.json"])
+        .output()?;
+    assert!(output.status.success());
+    Ok(())
+}
