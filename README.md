@@ -4,30 +4,57 @@
 
 # jev-code
 
-A TypeScript SDK and coding agent built on [Jev](https://typesafe.ai). You define the options. Jev picks one. Your code runs the effects.
+A Rust SDK and coding agent built on [Jev](https://typesafe.ai). You define the options. Jev picks one. Your code runs the effects.
 
-The SDK provides typed decisions, routers, composable programs and bounded tree building. The CLI uses these to build code and shell commands as syntax trees, then validate and run them.
+The SDK provides typed decisions, routers and bounded tree building. The CLI uses these to build code and shell commands as syntax trees, then validate and run them.
 
 ## SDK
 
-```typescript
-import { DecisionSession, JevProvider, defineRouter, route } from 'jev-code';
+```rust
+use std::sync::Arc;
 
-const router = defineRouter({
-  inspect: route('Read state', { effect: 'read' } as const),
-  modify: route('Change state', { effect: 'write' } as const),
-});
+use jev_sdk::{
+    ClientConfig, DecisionSession, JsonObject, Route, Router, SessionOptions, TypeSafeClient,
+};
 
-const selected = await router.select(
-  new DecisionSession(new JevProvider()),
-  { request: 'Show the current status' },
-  'Choose the application route.',
-);
-
-console.log(selected.key, selected.value);
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let router = Router::new(
+        [
+            (
+                "inspect".to_owned(),
+                Route {
+                    description: "Read state".to_owned(),
+                    value: "read",
+                },
+            ),
+            (
+                "modify".to_owned(),
+                Route {
+                    description: "Change state".to_owned(),
+                    value: "write",
+                },
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    )?;
+    let session = DecisionSession::new(
+        Arc::new(TypeSafeClient::new(ClientConfig::default())?),
+        SessionOptions::default(),
+    );
+    let state: JsonObject = [("request".to_owned(), "Show the current status".into())]
+        .into_iter()
+        .collect();
+    let selected = router
+        .select(&session, &state, "Choose the application route.")
+        .await?;
+    println!("{} {}", selected.key, selected.value);
+    Ok(())
+}
 ```
 
-Set `TYPESAFE_API_KEY` when using `JevProvider` directly. The package is ESM-only and is not published to npm; see the [SDK guide](docs/sdk.md) for building and installing from source. Runnable examples: [router](examples/router.ts), [dependency tree](examples/dependency-tree.ts).
+Set `TYPESAFE_API_KEY` when using `TypeSafeClient` directly. The workspace provides the `jev-sdk` and `jev-core` library crates; it is not published to npm. See the [SDK guide](docs/sdk.md) for using them from source. Runnable examples: [router](crates/jev-sdk/examples/router.rs), [dependency tree](crates/jev-sdk/examples/dependency_tree.rs).
 
 ## Install the CLI
 
@@ -38,7 +65,18 @@ jev-code login
 jev-code
 ```
 
-macOS and Linux. Installs a self-contained Bun binary, so no Node.js or package manager is needed. Run the installer again to update.
+macOS and Linux. Installs a native binary, so no Rust toolchain, Node.js or package manager is needed. Run the installer again to update.
+
+To build from a source checkout, install the pinned Rust toolchain and run:
+
+```bash
+cargo install --path crates/jev-code
+./script/check
+cargo build --examples --locked
+cargo test --workspace --locked
+```
+
+`./script/check` runs the comment ban, shellcheck, rustfmt, clippy, cargo-deny and workspace tests. It needs `ast-grep`, `shellcheck` and `cargo-deny` on `PATH`.
 
 A [typesafe.ai](https://typesafe.ai) API key is required to run model decisions. Your API key is saved in `~/.config/jev-code/config.json` with mode 600. `TYPESAFE_API_KEY` overrides it.
 
@@ -86,7 +124,7 @@ Choices exit with the selected label's zero-based index. `--true` exits 0 at or 
 
 Jev has a 32k context. Larger tasks can exhaust the request budget before passing validation. Repair and alternative replay are currently Python-only. The recorded demo is not a reliability benchmark; the [September 18 eval](docs/guide.md#eval-results) failed all three tasks; newer behavior has not been re-evaluated here.
 
-Built-in adapters cover Python, Bash, JavaScript, TypeScript, C, Rust, Go, Lua and Ruby, with different grammar coverage. File generation requires the language's validator on `PATH`.
+Built-in adapters cover Python, Bash, JavaScript, TypeScript, C, Rust, Go, Lua and Ruby, with different grammar coverage. File generation requires the language's validator on `PATH`. Installed JavaScript AST adapters and `--tools` JavaScript modules are not supported; library callers can register adapters and tools in Rust.
 
 See the [CLI guide](docs/guide.md) for commands, adapters, journals and recorded eval results, or run `jev-code --help`.
 
