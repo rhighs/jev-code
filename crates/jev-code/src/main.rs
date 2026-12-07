@@ -1,4 +1,5 @@
 mod args;
+mod replay;
 mod session;
 
 use indexmap::IndexMap;
@@ -38,7 +39,7 @@ impl Environment {
     fn load(cwd: &Path) -> Result<Self> {
         let mut values: IndexMap<_, _> = std::env::vars().collect();
         for (key, value) in env::load_project_env(cwd)? {
-            values.entry(key).or_insert(value);
+            values.insert(key, value);
         }
         Ok(Self {
             values,
@@ -82,14 +83,14 @@ impl Environment {
 async fn stdin_text(limit: usize, reject_long: bool) -> Result<String> {
     let mut bytes = Vec::new();
     tokio::io::stdin()
-        .take(limit as u64 + 1)
+        .take(limit as u64 * 4 + 1)
         .read_to_end(&mut bytes)
         .await?;
-    if reject_long && String::from_utf8_lossy(&bytes).encode_utf16().count() > limit {
+    let text = String::from_utf8_lossy(&bytes);
+    if reject_long && text.encode_utf16().count() > limit {
         return Err(Error::failed("Stdin prompt exceeds 32000 characters."));
     }
-    bytes.truncate(limit);
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    Ok(text.into_owned())
 }
 
 fn login(environment: &Environment) -> Result<u8> {
@@ -223,6 +224,15 @@ async fn execute() -> Result<u8> {
         Some("login") => return login(&environment),
         Some("logout") => return logout(&environment),
         Some("provider") => return Err(Error::failed("Unknown command: provider.")),
+        Some("replay") => {
+            return replay::run(
+                &argv[2..],
+                &cwd,
+                environment.tty,
+                Theme::detect(|key| environment.get(key)),
+            )
+            .await;
+        }
         Some("decide") => {
             let provider = match environment.provider(false).await {
                 Ok(provider) => provider,
@@ -266,7 +276,7 @@ async fn execute() -> Result<u8> {
         Some(path) => tokio::fs::read_to_string(path).await?,
         None => args.words.join(" "),
     };
-    if prompt.is_empty() && !interactive {
+    if prompt.is_empty() && !interactive && args.resume.is_none() {
         return Err(Error::failed(
             "Supply a coding task, or start without arguments in a terminal. Use --help for options.",
         ));
@@ -311,6 +321,34 @@ async fn execute() -> Result<u8> {
         )
         .await
     } else {
+        let mut options = options;
+        let prompt = if let Some(id) = &args.resume {
+            let path = if id == "last" {
+                jev_core::replay::find_latest_journal(&cwd).await?
+            } else {
+                jev_core::replay::find_journal(&cwd, id).await?
+            }
+            .ok_or_else(|| Error::failed(format!("Run journal not found: {id}")))?;
+            let tools = jev_core::tools::built_in_tools();
+            let plan = jev_core::replay::prepare_resume(jev_core::replay::ResumeOptions {
+                journal_path: path,
+                workspace: options.workspace.clone(),
+                effect_of: Box::new(move |name| {
+                    tools
+                        .iter()
+                        .find(|tool| tool.name == name)
+                        .map(|tool| tool.effect)
+                }),
+            })
+            .await?;
+            for warning in &plan.warnings {
+                writeln!(std::io::stderr(), "resume: {warning}")?;
+            }
+            options.resume = Some(plan.seed());
+            plan.prompt
+        } else {
+            prompt
+        };
         one_shot(options, &args, prompt, environment.tty).await
     }
 }
