@@ -48,6 +48,57 @@ fn rows(buffer: &Buffer) -> Vec<String> {
 }
 
 #[test]
+fn app_trace_shows_only_the_requested_decisions() {
+    use jev_tui::app::{App, Update};
+
+    let mut app = App::new(mono());
+    for event in events() {
+        app.update(Update::Harness(Box::new(event)));
+    }
+    let _ = app.printable(100);
+    app.update(Update::Trace(2));
+    let text = draw(app.printable(100), 100).join("\n");
+    assert!(text.contains("trace · 2 decisions"), "{text}");
+    assert_eq!(text.matches("action →").count(), 2, "{text}");
+}
+
+#[test]
+fn app_new_run_resets_counts_and_keeps_earlier_scrollback() {
+    use jev_tui::app::{App, Update};
+    use jev_tui::transcript::Tone;
+
+    let mut app = App::new(mono());
+    app.update(Update::Note("Earlier note".to_owned(), Tone::Plain));
+    let events = events();
+    for event in &events {
+        app.update(Update::Harness(Box::new(event.clone())));
+    }
+    assert!(app.transcript.requests > 0);
+    let mut scrollback = app.printable(100);
+    app.update(Update::StartRun);
+    assert_eq!(app.transcript.requests, 0);
+    assert_eq!(app.transcript.turn, 0);
+    assert!(app.transcript.decisions.is_empty());
+    assert_eq!(app.transcript.files, ["hello.txt"]);
+    let mut start = events[0].clone();
+    if let jev_core::types::EventBody::Start(data) = &mut start.body {
+        data.prompt = "Follow-up task".to_owned();
+    }
+    app.update(Update::Harness(Box::new(start)));
+    scrollback.extend(app.printable(100));
+    let text = draw(scrollback, 100).join("\n");
+    assert_eq!(text.matches("Earlier note").count(), 1, "{text}");
+    assert_eq!(
+        text.matches("Write hello into hello.txt and print it.")
+            .count(),
+        1,
+        "{text}"
+    );
+    assert_eq!(text.matches("Follow-up task").count(), 1, "{text}");
+    assert!(text.contains("[completed]"), "{text}");
+}
+
+#[test]
 fn replays_a_recorded_run_into_the_transcript() {
     let events = events();
     assert_eq!(events.len(), 59);

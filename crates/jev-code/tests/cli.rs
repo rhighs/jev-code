@@ -21,6 +21,20 @@ fn binary_help_and_version_work_without_a_key() -> Result<(), Box<dyn std::error
 }
 
 #[test]
+fn javascript_tool_modules_fail_clearly() -> Result<(), Box<dyn std::error::Error>> {
+    let output = Command::new(env!("CARGO_BIN_EXE_jev-code"))
+        .args(["--tools", "./tools.ts", "task"])
+        .env_remove("TYPESAFE_API_KEY")
+        .output()?;
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8(output.stderr)?
+            .contains("JavaScript tool modules are not supported by the Rust build")
+    );
+    Ok(())
+}
+
+#[test]
 fn removed_commands_and_options_fail_with_exit_one() -> Result<(), Box<dyn std::error::Error>> {
     for (args, expected) in [
         (vec!["provider", "list"], "Unknown command: provider."),

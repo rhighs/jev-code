@@ -21,6 +21,8 @@ pub enum Update {
     Session(SessionEvent),
     Note(String, Tone),
     Running(bool),
+    Trace(usize),
+    StartRun,
     Clear,
     Close,
 }
@@ -71,10 +73,31 @@ impl App {
 
     pub fn update(&mut self, update: Update) {
         match update {
-            Update::Harness(event) => self.transcript.apply(&event),
+            Update::Harness(event) => {
+                let mut earlier = if matches!(event.body, jev_core::types::EventBody::Start(_)) {
+                    std::mem::take(&mut self.transcript.items)
+                } else {
+                    Vec::new()
+                };
+                self.transcript.apply(&event);
+                if !earlier.is_empty() {
+                    earlier.append(&mut self.transcript.items);
+                    self.transcript.items = earlier;
+                }
+            }
             Update::Session(event) => self.transcript.apply_session(&event),
             Update::Note(text, tone) => self.transcript.note(text, tone),
             Update::Running(running) => self.running = running,
+            Update::Trace(count) => self.transcript.trace(count),
+            Update::StartRun => {
+                let items = std::mem::take(&mut self.transcript.items);
+                let files = std::mem::take(&mut self.transcript.files);
+                self.transcript = Transcript {
+                    items,
+                    files,
+                    ..Transcript::default()
+                };
+            }
             Update::Clear => {
                 self.transcript = Transcript::new();
                 self.printed = 0;
