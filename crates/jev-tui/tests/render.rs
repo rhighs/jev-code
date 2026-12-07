@@ -13,7 +13,7 @@ fn mono() -> Theme {
 }
 
 fn events() -> Vec<HarnessEvent> {
-    include_str!("../../../test/fixtures/events-baseline.jsonl")
+    include_str!("../../jev-core/tests/fixtures/events-baseline.jsonl")
         .lines()
         .map(|line| serde_json::from_str(line).map_err(|error| format!("{error}: {line}")))
         .collect::<Result<_, _>>()

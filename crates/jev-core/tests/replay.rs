@@ -123,8 +123,7 @@ fn assert_send<T: Send>(_: &T) {}
 
 #[tokio::test]
 async fn unpatched_typescript_fixture_replays_with_legacy_schema_warning() -> Result<()> {
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/fixtures/events-baseline.jsonl");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/events-baseline.jsonl");
     let events = replay::read_journal(&path).await?;
     assert_eq!(events.len(), 59);
     assert!(
@@ -663,7 +662,7 @@ async fn text_events_write_one_byte_count_for_tokens_and_ast_and_replay_source()
 #[test]
 fn all_baseline_events_round_trip_byte_for_byte() -> Result<()> {
     let mut count = 0;
-    for line in include_str!("../../../test/fixtures/events-baseline.jsonl").lines() {
+    for line in include_str!("fixtures/events-baseline.jsonl").lines() {
         let event: HarnessEvent = serde_json::from_str(line)?;
         assert_eq!(serde_json::to_string(&event)?, line);
         count += 1;
