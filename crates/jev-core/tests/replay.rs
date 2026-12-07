@@ -661,15 +661,13 @@ async fn text_events_write_one_byte_count_for_tokens_and_ast_and_replay_source()
 }
 
 #[test]
-fn baseline_text_events_round_trip_byte_for_byte() -> Result<()> {
+fn all_baseline_events_round_trip_byte_for_byte() -> Result<()> {
     let mut count = 0;
     for line in include_str!("../../../test/fixtures/events-baseline.jsonl").lines() {
         let event: HarnessEvent = serde_json::from_str(line)?;
-        if matches!(event.body, EventBody::Text(_)) {
-            assert_eq!(serde_json::to_string(&event)?, line);
-            count += 1;
-        }
+        assert_eq!(serde_json::to_string(&event)?, line);
+        count += 1;
     }
-    assert!(count > 0);
+    assert_eq!(count, 59);
     Ok(())
 }
