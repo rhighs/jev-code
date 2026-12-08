@@ -1,0 +1,33 @@
+[package]
+name = "jev-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The jev-code agent loop, tools, language generation and run journals."
+publish = false
+
+[dependencies]
+crossterm = "0.29"
+futures-util = { version = "0.3", default-features = false, features = ["std", "async-await-macro"] }
+getrandom = "0.4"
+indexmap = { version = "2", features = ["serde"] }
+jev-sdk = { path = "../jev-sdk" }
+oxc_allocator = "0.133"
+oxc_parser = "0.133"
+oxc_span = "0.133"
+
+
+
+regex = "1"
+rustix = { version = "1", features = ["process"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+tempfile = "3"
+time = "0.3"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "rt", "sync", "time"] }
+
+[lints]
+workspace = true

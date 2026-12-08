@@ -14,6 +14,8 @@
   --term-mute: #8c7486;
   --term-key: #b9a2b2;
   --term-ok: #8ee6a8;
+  --term-warn: #e6be5a;
+  --term-code: #5fc8d7;
 
   --font-sans: 'Archivo', system-ui, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, Menlo, monospace;
@@ -90,8 +92,6 @@ button:focus-visible {
   display: block;
   z-index: 0;
 }
-
-/* Hero */
 
 .hero {
   position: relative;
@@ -228,7 +228,6 @@ button:focus-visible {
 }
 
 @media (min-width: 901px) {
-  /* Leave roughly the top third of the demo window above the fold. */
   .stage {
     min-height: calc(100svh - 92px - 64px - 200px);
   }
@@ -257,8 +256,6 @@ button:focus-visible {
     width: 120px;
   }
 }
-
-/* Demo window */
 
 .demo {
   display: flex;
@@ -340,11 +337,16 @@ button:focus-visible {
 }
 
 .session .is-typing {
-  animation: reveal 1.8s steps(var(--prompt-steps, 66)) both;
+  animation: reveal 1.6s steps(var(--prompt-steps, 68)) both;
 }
 
 .session .is-in {
-  animation: reveal 140ms linear both;
+  animation: reveal 120ms linear both;
+}
+
+.session .is-resolved {
+  opacity: 0.45;
+  transition: opacity 220ms ease;
 }
 
 @keyframes reveal {
@@ -374,16 +376,27 @@ button:focus-visible {
 .t-ok {
   color: var(--term-ok);
 }
+.t-warn {
+  color: var(--term-warn);
+}
+.t-code {
+  color: var(--term-code);
+}
 
 .cursor {
   display: inline-block;
   width: 0.6em;
   height: 1.3em;
   vertical-align: text-bottom;
-  background: var(--term-text);
+  background: var(--brand);
+  animation: blink 1.1s steps(2, start) infinite;
 }
 
-/* Languages */
+@keyframes blink {
+  to {
+    opacity: 0.15;
+  }
+}
 
 .languages {
   background: var(--brand);
@@ -430,8 +443,6 @@ button:focus-visible {
   font-weight: 500;
   color: #000;
 }
-
-/* Footer */
 
 .footer {
   position: relative;
@@ -484,8 +495,6 @@ button:focus-visible {
   -webkit-background-clip: text;
   background-size: 100% 100%;
 }
-
-/* Small screens */
 
 @media (max-width: 760px) {
   .pitch {

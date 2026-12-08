@@ -2,7 +2,6 @@ type UniformValue = number | string;
 
 export interface ShaderOptions {
   uniforms: Record<string, UniformValue>;
-  /** Uniforms given in CSS pixels; they are scaled by the device pixel ratio. */
   pixelUniforms?: string[];
   animate?: boolean;
 }
@@ -72,7 +71,6 @@ function setup(canvas: HTMLCanvasElement, fragment: string, options: ShaderOptio
   };
 }
 
-/** Draws a fragment shader across a canvas element, redrawing on resize and, if animated, every frame. */
 export function mountShader(canvas: HTMLCanvasElement, fragment: string, options: ShaderOptions): void {
   const render = setup(canvas, fragment, options);
   if (!render) return;
@@ -99,7 +97,6 @@ export function mountShader(canvas: HTMLCanvasElement, fragment: string, options
   loop();
 }
 
-/** Returns a function that renders the shader at a CSS size into an image URL, reusing one WebGL context. */
 export function imageRenderer(fragment: string, options: ShaderOptions): (width: number, height: number) => string | null {
   const canvas = document.createElement('canvas');
   const render = setup(canvas, fragment, options);

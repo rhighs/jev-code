@@ -1,35 +1,44 @@
 <p align="center">
-  <img src="assets/jev-code-logo.png" alt="Jev Code" width="220">
+  <img src="assets/jev-code-logo.png" alt="jev-code" width="160">
 </p>
 
-# jev-code
+<p align="center">
+  <b>jev-code</b><br>
+  A Rust SDK and coding agent built on <a href="https://typesafe.ai">Jev</a>.<br>
+  You define the options. Jev picks one. Your code runs the effects.
+</p>
 
-A TypeScript SDK and coding agent built on [Jev](https://typesafe.ai). You define the options. Jev picks one. Your code runs the effects.
+<p align="center">
+  <a href="https://github.com/rhighs/jev-code/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/rhighs/jev-code/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue"></a>
+  <a href="Cargo.toml"><img alt="MSRV 1.93" src="https://img.shields.io/badge/MSRV-1.93-orange"></a>
+  <a href="https://rhighs.github.io/jev-code/"><img alt="Site" src="https://img.shields.io/badge/site-rhighs.github.io%2Fjev--code-e23fb0"></a>
+</p>
 
-The SDK provides typed decisions, routers, composable programs and bounded tree building. The CLI uses these to build code and shell commands as syntax trees, then validate and run them.
+<p align="center">
+  <a href="#install">Install</a> |
+  <a href="#use-it">Interactive TUI</a> |
+  <a href="#decisions-in-the-shell">Decisions</a> |
+  <a href="#rust-sdk">Rust SDK</a> |
+  <a href="docs/guide.md">CLI guide</a> |
+  <a href="docs/sdk.md">SDK guide</a>
+</p>
 
-## SDK
+<p align="center">
+  <img src="docs/media/session.gif" alt="jev-code building hello.py as a syntax tree, asking for approval, and running it" width="920">
+</p>
 
-```typescript
-import { DecisionSession, JevProvider, defineRouter, route } from 'jev-code';
+## Why jev-code
 
-const router = defineRouter({
-  inspect: route('Read state', { effect: 'read' } as const),
-  modify: route('Change state', { effect: 'write' } as const),
-});
+- **Typed decisions, not free-form text.** Your code defines the choices, budgets, and side effects; Jev picks among finite options.
+- **Syntax trees, validated before write.** Python, Bash, JavaScript, TypeScript, C, Rust, Go, Lua, and Ruby are built production by production and syntax-checked before touching disk.
+- **Native Rust TUI.** Scrolling transcript, live AST preview pane, decision strip, and untruncated `y` / `n` / `a` approval cards in one standalone binary.
+- **Shell decisions on stdin.** Pipe diffs, logs, or commits into `jev-code decide` for exit-coded choices, probabilities, and scores.
+- **Local journals, replay, and resume.** Every run writes a JSONL journal under `.jev/runs/` for `jev-code replay` and `--resume`.
 
-const selected = await router.select(
-  new DecisionSession(new JevProvider()),
-  { request: 'Show the current status' },
-  'Choose the application route.',
-);
+## Install
 
-console.log(selected.key, selected.value);
-```
-
-Set `TYPESAFE_API_KEY` when using `JevProvider` directly. The package is ESM-only and is not published to npm; see the [SDK guide](docs/sdk.md) for building and installing from source. Runnable examples: [router](examples/router.ts), [dependency tree](examples/dependency-tree.ts).
-
-## Install the CLI
+Install the native binary on macOS or Linux (no Rust toolchain, Node.js, or package manager needed):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/rhighs/jev-code/main/install.sh | bash
@@ -38,58 +47,125 @@ jev-code login
 jev-code
 ```
 
-macOS and Linux. Installs a self-contained Bun binary, so no Node.js or package manager is needed. Run the installer again to update.
+Run the installer again to update. A [typesafe.ai](https://typesafe.ai) API key is required for live decisions; `jev-code login` saves it to `~/.config/jev-code/config.json` (mode 600), and `TYPESAFE_API_KEY` overrides it.
 
-A [typesafe.ai](https://typesafe.ai) API key is required to run model decisions. Your API key is saved in `~/.config/jev-code/config.json` with mode 600. `TYPESAFE_API_KEY` overrides it.
+To build from a source checkout with the pinned Rust toolchain:
 
-## Agent skill
+```bash
+cargo install --path crates/jev-code
+```
 
-Install the usage instructions for your coding agent:
+To install the agent usage skill:
 
 ```bash
 npx skills add rhighs/jev-code
 ```
 
-This installs the skill, not the CLI or an API key.
+This installs the skill only, not the CLI or an API key.
 
 ## Use it
 
 ```bash
+jev-code
 jev-code "write a number guessing game in game.py"
 jev-code --print "write hello.py and run it"
 jev-code --resume last
+jev-code replay <run-id>
 ```
 
-A recorded run building and running `hello.py`:
+Running `jev-code` in a terminal opens the interactive session with slash commands (`/help`, `/status`, `/files`, `/show`, `/trace`, `/permissions`, `/cancel`, `/exit`) and direct host commands (`!<cmd>`).
 
-<p align="center">
-  <img src="docs/media/session.gif" alt="Jev Code building and running hello.py" width="920">
-</p>
+Shell commands require approval by default: `y` allows once, `n` denies, and `a` allows that tool for the session. `--yes` skips confirmation. Use `--json --print` for newline-delimited JSON events.
 
-Shell commands run on your machine. At the approval prompt, `y` allows once, `n` denies, and `a` allows that tool for the session. `--yes` skips confirmation.
-
-Task text, decision state and relevant file excerpts are sent to TypeSafe’s hosted API. Review what you share before using private code. Runs are saved locally in `.jev/runs/`. Use `jev-code replay <run-id>` to replay one, or `--json --print` for JSON-line events.
+Task text, decision state, and relevant file excerpts are sent to TypeSafe's hosted API. Review what you share before using private code.
 
 ## Decisions in the shell
 
-`decide` reads stdin and returns a choice, probability or score. It does not run tools or write files.
+`decide` reads stdin and returns a choice, probability, or score without running tools or writing files.
+
+<p align="center">
+  <img src="docs/media/decide.gif" alt="jev-code decide classifying errors, filtering commit lines, and scoring notes" width="920">
+</p>
 
 ```bash
-printf '%s\n' 'ValueError: invalid input' | jev-code decide "Is this an error?" --choices yes,no
-jev-code decide --score "explains why, not only what" < README.md
-tail -n 500 app.log | jev-code decide --true "this line reports a failure" --lines --threshold 0.7
+echo 'ValueError: invalid input' | jev-code decide "Is this an error?" --choices yes,no
+jev-code decide --true "this is a bug fix" --lines --threshold 0.6 < commits.txt
+jev-code decide --score "explains why, not only what" < note.md
 ```
 
-Choices exit with the selected label's zero-based index. `--true` exits 0 at or above the threshold, 1 below it. Failures exit 125. Oversized input is rejected unless you pass `--truncate`, which judges only the beginning.
+`--choices` exits with the selected label's zero-based index. `--true` exits `0` at or above `--threshold` and `1` below it. Any failure exits `125`. Oversized input is rejected unless `--truncate` is passed.
+
+## Rust SDK
+
+The workspace is split into four crates:
+
+- `jev-sdk`: HTTP client, `DecisionSession`, `Router`, and bounded `Slot` / `run_tree` expansion.
+- `jev-core`: coding harness, tools, language generators, journals, replay, and eval checkers.
+- `jev-tui`: terminal UI renderer and approval widgets.
+- `jev-code`: CLI binary.
+
+```rust
+use std::sync::Arc;
+
+use jev_sdk::{
+    ClientConfig, DecisionSession, JsonObject, Route, Router, SessionOptions, TypeSafeClient,
+};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let router = Router::new(
+        [
+            (
+                "inspect".to_owned(),
+                Route {
+                    description: "Read state".to_owned(),
+                    value: "read",
+                },
+            ),
+            (
+                "modify".to_owned(),
+                Route {
+                    description: "Change state".to_owned(),
+                    value: "write",
+                },
+            ),
+        ]
+        .into_iter()
+        .collect(),
+    )?;
+    let session = DecisionSession::new(
+        Arc::new(TypeSafeClient::new(ClientConfig::default())?),
+        SessionOptions::default(),
+    );
+    let state: JsonObject = [("request".to_owned(), "Show the current status".into())]
+        .into_iter()
+        .collect();
+    let selected = router
+        .select(&session, &state, "Choose the application route.")
+        .await?;
+    println!("{} {}", selected.key, selected.value);
+    Ok(())
+}
+```
+
+Set `TYPESAFE_API_KEY` when using `TypeSafeClient` directly. See the [SDK guide](docs/sdk.md) for path dependencies, waves, custom tools, and custom AST adapters. Runnable examples: [router](crates/jev-sdk/examples/router.rs), [dependency tree](crates/jev-sdk/examples/dependency_tree.rs), [harness](crates/jev-core/examples/harness.rs).
+
+## Verify
+
+```bash
+./script/check
+```
+
+`./script/check` runs the comment ban, `shellcheck`, `rustfmt`, `clippy -D warnings`, `cargo-deny`, and workspace tests (requires `ast-grep`, `shellcheck`, and `cargo-deny` on `PATH`).
 
 ## Limits
 
-Jev has a 32k context. Larger tasks can exhaust the request budget before passing validation. Repair and alternative replay are currently Python-only. The recorded demo is not a reliability benchmark; the [September 18 eval](docs/guide.md#eval-results) failed all three tasks; newer behavior has not been re-evaluated here.
+Experimental software. Jev has a 32k context window, and larger tasks can exhaust the request budget before passing validation. Runtime repair and alternative replay are Python-only. The demo above is not a reliability benchmark; the [September 18 eval](docs/guide.md#eval-results) failed all three tasks and newer behavior has not been re-evaluated here.
 
-Built-in adapters cover Python, Bash, JavaScript, TypeScript, C, Rust, Go, Lua and Ruby, with different grammar coverage. File generation requires the language's validator on `PATH`.
+Built-in adapters cover Python, Bash, JavaScript, TypeScript, C, Rust, Go, Lua, and Ruby with varying grammar coverage. JavaScript and TypeScript validate in-process via `oxc_parser`; other languages require their toolchain validator on `PATH`. Installed JavaScript AST adapters and `--tools` JavaScript modules are not supported in the CLI; Rust callers can register custom adapters and tools via `jev-core`.
 
-See the [CLI guide](docs/guide.md) for commands, adapters, journals and recorded eval results, or run `jev-code --help`.
+See the [CLI guide](docs/guide.md) for full command, adapter, journal, and eval details, or run `jev-code --help`.
 
-## Project status
+## License
 
-Experimental. This repository has no license yet; public access does not grant an open-source license. It is not published to npm. Report non-sensitive bugs through [GitHub issues](https://github.com/rhighs/jev-code/issues).
+MIT licensed. See [LICENSE](LICENSE). Report non-sensitive bugs through [GitHub issues](https://github.com/rhighs/jev-code/issues).

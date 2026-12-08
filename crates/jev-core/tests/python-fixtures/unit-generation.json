@@ -1,0 +1,32 @@
+{
+  "decomposition": [
+    {"slot":"unit_count","answer":"2"},
+    {"slot":"unit_0_name","answer":{"value":"greet"}},
+    {"slot":"unit_0_arity","answer":"1"},
+    {"slot":"unit_0_purpose","answer":{"value":"greet"}},
+    {"slot":"unit_0_parameter_0","answer":{"value":"name"}},
+    {"slot":"unit_1_name","answer":{"value":"shout"}},
+    {"slot":"unit_1_arity","answer":"1"},
+    {"slot":"unit_1_purpose","answer":{"value":"shout"}},
+    {"slot":"unit_1_parameter_0","answer":{"value":"name"}}
+  ],
+  "bodies": [
+    {"unit":"greet","slot":"function_body","answer":"return"},
+    {"unit":"greet","slot":"expression","answer":"string"},
+    {"unit":"greet","slot":"string","answer":{"value":"greet"},"runnerUp":{"value":"shout"}},
+    {"unit":"shout","slot":"function_body","answer":"return"},
+    {"unit":"shout","slot":"expression","answer":"name"},
+    {"unit":"shout","slot":"reference","answer":"name_0"}
+  ],
+  "main": [
+    {"slot":"module_body","answer":"expr","once":true},
+    {"slot":"expression","answer":"call"},
+    {"slot":"callee","answer":{"value":"print"},"once":true},
+    {"slot":"argument_count","answer":"1"},
+    {"slot":"argument_0","answer":"call","once":true},
+    {"slot":"callee","answer":{"value":"greet"}},
+    {"slot":"argument_0","answer":"string"},
+    {"slot":"string","answer":{"value":"greet"}},
+    {"slot":"module_body","answer":"finish"}
+  ]
+}

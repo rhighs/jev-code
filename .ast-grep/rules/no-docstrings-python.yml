@@ -1,0 +1,21 @@
+id: no-docstrings-python
+language: python
+severity: error
+message: Docstrings are banned (GEN-CS-001). Move the text into names, types, tests, or docs outside the code.
+rule:
+  kind: string
+  inside:
+    kind: expression_statement
+    not:
+      follows:
+        stopBy: end
+        not:
+          kind: comment
+    inside:
+      any:
+        - kind: module
+        - kind: block
+          inside:
+            any:
+              - kind: function_definition
+              - kind: class_definition

@@ -1,0 +1,30 @@
+[package]
+name = "jev-code"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Jev Code, a terminal coding agent built on typed Jev decisions."
+publish = false
+
+[[bin]]
+name = "jev-code"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+indexmap = "2"
+jev-core = { path = "../jev-core" }
+jev-sdk = { path = "../jev-sdk" }
+jev-tui = { path = "../jev-tui" }
+serde_json = "1"
+time = "0.3"
+tokio = { version = "1", features = ["io-std", "io-util", "macros", "rt-multi-thread", "signal", "sync", "time"] }
+
+[dev-dependencies]
+futures-util = "0.3"
+tempfile = "3"
+
+[lints]
+workspace = true
