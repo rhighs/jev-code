@@ -1,18 +1,18 @@
 # Jev Rust SDK
 
-`jev-code` is a Jev-only Rust workspace for bounded decisions. Applications define the alternatives and own every effect. Jev selects among those alternatives; it does not write source text, invent tree nodes, run tools, or manage permissions.
+`jev-sdk` and `jev-core` are our MIT-licensed Rust crates for building bounded decision flows against TypeSafe AI's hosted Jev model (`api.typesafe.ai/v1/systemone`). Your application supplies the candidate options, validates results, and executes every side effect; Jev selects among the options you provide.
 
-The `jev-sdk` crate provides three layers:
+`jev-sdk` provides:
 
-- `DecisionSession` validates typed Jev choices, probabilities, and scores while tracking shared limits, cancellation, deadlines, and usage.
-- `Router` selects one application-defined route and returns its typed value without executing it.
-- The tree API expands typed slots from finite productions, resolves independent children in parallel, and assembles nodes deterministically.
+- `DecisionSession`: validates typed choices, probabilities, scores, and batched waves while enforcing shared limits, concurrency, deadlines, and cancellation.
+- `Router`: selects one application-defined `Route<T>` and returns its typed value as data.
+- Formal trees (`Slot<T>`, `complete()`, `branch()`, `run_tree()`): expand typed slots from finite productions, resolve independent children concurrently, and assemble validated values deterministically.
 
-The `jev-core` crate provides the coding harness, tools, journals and language generation. The `jev-code` CLI is an application of these contracts, not a prerequisite for using the SDK.
+`jev-core` adds `Harness`, built-in file and shell tools, JSONL journals, replay and resume, and syntax-tree language generation. Both crates work directly in Rust without the `jev-code` CLI.
 
 ## Install
 
-Use the pinned Rust toolchain from a source checkout. These crates are not published to a registry; add path dependencies in your application's `Cargo.toml`:
+These crates are not published to crates.io yet. Add path dependencies from a source checkout in your `Cargo.toml`:
 
 ```toml
 [dependencies]
@@ -23,21 +23,18 @@ serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
-Only add `jev-core` if you need the coding harness. Install the CLI with `install.sh` or `cargo install --path crates/jev-code` from the checkout. Build and check the workspace with:
+Omit `jev-core` if you need only decisions, routing, or formal trees. To build the examples and run the workspace test suite from a checkout:
 
 ```bash
-./script/check
 cargo build --examples --locked
 cargo test --workspace --locked
 ```
 
-`./script/check` needs `ast-grep`, `shellcheck` and `cargo-deny` on `PATH`. It runs the comment ban, shellcheck, rustfmt, clippy, cargo-deny and workspace tests.
-
 ## Provide Jev decisions
 
-`DecisionProvider` is the model boundary. The included `TypeSafeClient` connects to typesafe.ai; tests can inject `testing::ScriptedProvider` or implement the same trait. Set `TYPESAFE_API_KEY` before constructing the client. `TYPESAFE_BASE_URL` and `TYPESAFE_DEFAULT_MODEL` are optional; `.env` loading and saved CLI credentials belong to the CLI, not the SDK.
+`DecisionProvider` is the model boundary. `TypeSafeClient` calls TypeSafe AI's API; tests can inject `testing::ScriptedProvider` or implement `DecisionProvider`. Export `TYPESAFE_API_KEY` before constructing `TypeSafeClient`. `TYPESAFE_BASE_URL` and `TYPESAFE_DEFAULT_MODEL` are optional process environment variables (`.env` loading and saved credential files belong to the CLI).
 
-This example asks a choice, probability, score, several choices with shared criteria, and a wave with per-question criteria:
+This example runs a choice, probability, score, shared-criteria multi-choice, and per-question wave:
 
 ```rust
 use std::sync::Arc;
@@ -115,25 +112,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Run it with `cargo run -p jev-sdk --example decisions`. It uses live Jev requests.
+Run it against live Jev with `cargo run -p jev-sdk --example decisions`.
 
-Decision state is a `JsonObject`. Responses are checked for the exact answer shape, valid labels, normalized distributions, finite usage counts, and the expected answer keys. Invalid or failed responses return `Error` with structured evidence.
+Decision state is a `JsonObject`. Every response is checked for answer shape, valid labels, normalized probability distributions, finite usage counts, and expected keys. Invalid responses return `Error` with structured `Evidence`.
 
-`DecisionSession::fork(None)` shares limits, usage, deadline, cancellation, and concurrency with the parent session. Pass `Some(&signal)` to add a child cancellation signal without creating a fresh request budget or cancelling siblings. Decision observers default to a 5-second `event_timeout_ms` and are raced against session cancellation and deadlines.
+`DecisionSession::fork(None)` creates a child session sharing limits, usage, deadline, cancellation, and concurrency with its parent. Pass `Some(&signal)` to attach a child cancellation signal without resetting request budgets or cancelling sibling forks. Async observers default to a 5-second `event_timeout_ms` and race against session cancellation and deadlines.
 
 ## Batch independent questions
 
-`DecisionSession::choose_wave()` answers several independent questions in one provider request. Each `WaveQuestion` carries its own instruction and criteria; no question's criteria may depend on a sibling answer. Ask dependent positions separately or after the wave. Every question must offer 2-255 labels; resolve single-label questions in host code.
+`DecisionSession::choose_wave()` submits several independent questions in a single provider request. Each `WaveQuestion` carries its own instruction and 2 to 255 criteria labels; no question's criteria may depend on a sibling answer. Resolve single-label choices in host code, and ask dependent positions in a follow-up request.
 
-One `choose_wave()` call is one request. `WaveDecision::value` maps each question key to a `WaveChoice` with the chosen label, confidence, its own probability, the full distribution, and ranked `alternatives` (up to four, highest probability first). Invalid or missing answers return an error. `choose_many()` uses one set of criteria for all questions instead.
+One `choose_wave()` call counts as one request. `WaveDecision::value` maps each question key to a `WaveChoice` holding the chosen label, confidence, chosen probability, full distribution, and up to four ranked `alternatives` (highest probability first). Missing or invalid answers fail the call. `choose_many()` sends multiple questions sharing one `Criteria` map.
 
-The coding harness uses the same wave path for batched generation questions: it resolves single-label questions host-side (no request, no event), and every question that reaches Jev emits one `decision` event carrying a shared `wave` id and per-question `decisionId`. `NEAR_TIE_GAP` (0.1) and `is_near_tie(alternatives, chosen)` define `nearTie`: true when the top two probabilities are within the inclusive gap, or when the chosen label is not the probability argmax. `wave_failure_kind(error)` returns `WaveFailure::Bisect` for HTTP 422 or an invalid response, and `WaveFailure::Fatal` otherwise.
+`NEAR_TIE_GAP` (`0.1`) and `is_near_tie(alternatives, chosen)` mark a decision as a near tie when the top two probabilities are within `0.1` (inclusive) or when the chosen label differs from the probability argmax. `wave_failure_kind(error)` returns `WaveFailure::Bisect` for HTTP 422 or invalid responses so callers can split a failing wave, and `WaveFailure::Fatal` for other errors.
 
-The harness creates a `RunContext` per run for decision paths, retained alternatives and unit caches. Direct generation callers can create one with `RunContext::new()`; Rust drops it when its owners go out of scope.
+In `jev-core`, `RunContext::new()` holds per-run decision paths, retained alternatives, and unit caches; the harness creates one automatically per run.
 
 ## Route typed values
 
-A router contains two to 255 named routes. Route values are returned as data and never invoked by the router, so the application remains responsible for authorization and effects.
+`Router::new()` accepts 2 to 255 named `Route<T>` values. `Router::select()` returns the chosen `RouteSelection<T>` as data without invoking side effects, keeping authorization and execution in your application.
 
 ```rust
 use jev_sdk::testing::{self, ScriptedProvider};
@@ -186,46 +183,39 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-This deterministic example runs without an API key: `cargo run -p jev-sdk --example router`.
-
-## Compose decision programs
-
-The TypeScript `DecisionProgram` and general-purpose `Program` engine are not part of the Rust SDK. Use ordinary Rust functions and futures for deterministic transforms and dependent work; use `Router` for selections and the tree API for bounded recursive expansion.
+Run this deterministic example without an API key via `cargo run -p jev-sdk --example router`. For a live `TypeSafeClient` version, see [quickstart.rs](../crates/jev-sdk/examples/quickstart.rs).
 
 ## Build validated formal trees
 
-A tree grammar consists of named `Slot<T>` values with finite productions:
+A formal tree grammar is built from named `Slot<T>` values and finite productions:
 
-- `complete()` builds a value for that slot.
-- `branch()` expands named child slots and deterministically assembles their values.
-- The runtime calls a branch's child factory only after Jev selects it, so recursive grammars do not construct unselected subtrees.
-- Filter productions in Rust when constructing a slot. Validate values in the build or assemble callback, returning an error for invalid values.
+- `complete()` builds a leaf value for a slot.
+- `branch()` expands named child slots lazily after Jev picks that production, then assembles their values deterministically.
+- Filter productions in Rust when creating each slot, and return an error from a build or assemble callback to reject invalid outputs.
 
-When one production is available, the runtime resolves it without a Jev request. When two or more remain, Jev chooses among their ids and descriptions. Independent branch children run concurrently, and assembly receives them in declaration order. `run_tree(root, &session, options)` returns `TreeOutcome::Completed(value)`, `Invalid(reason)`, or `Failed(error)`, never a partial tree.
+When a slot offers one production, the runtime resolves it without a Jev request. When two or more productions are present, Jev chooses among their ids and descriptions. Independent branch children expand concurrently and pass to assembly in declaration order. `run_tree(root, &session, options)` returns `TreeOutcome::Completed(value)`, `TreeOutcome::Invalid(reason)`, or `TreeOutcome::Failed(error)`.
 
-Empty or duplicate slot and production ids are rejected as slots are admitted. `TreeOptions::max_slots` defaults to 10,000. Shared session resources bound decisions, nodes, concurrency, cancellation and deadlines. The TypeScript runtime's static preflight, depth options, validator hooks and retained program events are not Rust APIs.
+Empty or duplicate slot and production ids are rejected when admitted. `TreeOptions::max_slots` defaults to `10_000`, while shared session resources enforce decision limits, node limits, concurrency, cancellation, and deadlines.
 
-See the [dependency tree example](../crates/jev-sdk/examples/dependency_tree.rs) for recursive slots, lazy child expansion, deterministic assembly, and a completed-root check:
+See [dependency_tree.rs](../crates/jev-sdk/examples/dependency_tree.rs) for recursive slots, lazy child expansion, deterministic assembly, and root validation (runs without an API key):
 
 ```bash
 cargo run -p jev-sdk --example dependency_tree
 ```
 
-It runs without an API key. The coding application uses this API in `generate_bash_ast`: plan selection, program productions, recursive argument lists, connectors, redirects, and final Bash AST assembly are tree slots and branch assemblers. Candidate derivation, request-size checks, and progress rendering remain application helpers.
+`jev-core` uses this tree API in `generate_bash_ast` for shell command plans, programs, recursive arguments, pipes, conditionals, and redirects.
 
 ## Limits, cancellation, and events
 
-`SessionOptions::resources` accepts `RunResourceOptions`: `signal`, `timeout_ms`, `concurrency`, and `RunLimits { decisions, nodes }`. The live decisions example shows a shared budget of 32 decisions and 128 nodes, two concurrent requests and a 30-second deadline. `AbortController::signal()` supplies a cancellation signal; call `abort("reason")` to cancel it. `DecisionSession::resources().snapshot()` reports counters and usage.
+`SessionOptions::resources` accepts `RunResourceOptions`: `signal`, `timeout_ms`, `concurrency`, and `RunLimits { decisions, nodes }`. Create a cancellation handle with `AbortController::signal()` and trigger it with `abort("reason")`. Inspect counters and token usage at any point via `DecisionSession::resources().snapshot()`.
 
-Cancellation returns `Error::Cancelled`; deadlines and consumed resource limits return `Error::Exhausted` with structured evidence. A failed tree wraps these in `TreeOutcome::Failed`. `DecisionSession::observe()` adds an async observer delivered with backpressure; failure or timeout fails that decision. The tree API does not expose the dropped program engine's event history or terminal observer metadata.
-
-## Package contract
-
-The supported library crates are `jev-sdk` and `jev-core`, with Rust modules and public re-exports. There is no npm package, ESM build, declaration file or JavaScript runtime contract. All examples under `crates/*/examples/` compile with `cargo build --examples --locked`.
+Cancellation returns `Error::Cancelled`; exhausted budgets and deadlines return `Error::Exhausted` with structured `Evidence`. Inside `run_tree()`, both wrap in `TreeOutcome::Failed`. `DecisionSession::observe()` attaches an async observer delivered with backpressure; an observer failure or timeout fails that decision.
 
 ## Coding harness
 
-`jev-core` exposes `Harness`, built-in tools and AST helpers. Application hosts retain responsibility for tool registration, authorization, workspace policy and execution. This example registers a read-only tool and records harness events:
+`jev-core` exposes `Harness`, `HarnessOptions`, built-in tools, and built-in AST adapters. Your host retains responsibility for tool registration, authorization (`HarnessOptions::authorize`), verification (`HarnessOptions::verify`), and workspace boundaries.
+
+This example registers a custom read-only tool and prints JSONL harness events:
 
 ```rust
 use std::sync::Arc;
@@ -268,12 +258,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Run it with `cargo run -p jev-core --example harness` from the checkout; it inspects the current directory. Set `HarnessOptions::new()` to an explicit workspace to inspect another project. It uses live Jev requests and the built-in tools; set `authorize` for your host's permission policy before allowing untrusted tasks.
+Run it from a checkout with `cargo run -p jev-core --example harness`. It inspects the current directory using live Jev requests and the built-in tools; pass an explicit workspace path to `HarnessOptions::new()` and configure `authorize` before running untrusted tasks.
 
-`Harness::register_tool()` and `Harness::register_ast()` accept Rust tools and adapters between runs; `AstRegistry::register()` supports direct registry users. Tools must honor `ToolContext` cancellation and workspace path resolution. Installed JavaScript AST adapter modules and `--tools` JavaScript modules are not supported. The CLI accepts only bundled adapters; `.jev/asts.json` entries using `builtin:<id>` are no-ops, and other entries are rejected.
+Register custom Rust tools with `Harness::register_tool()` and custom `AstAdapter` implementations with `Harness::register_ast()` (or `AstRegistry::register()` for direct registry use) between runs. Custom tools receive a `ToolContext` and must honor its cancellation signal and workspace path resolver.
 
-See the [CLI and harness guide](guide.md) for interactive sessions, journals and commands. Eval runs from a source checkout with `cargo run -p jev-code -- eval`; the repo task checkers are Rust code built into `jev-core`.
-
-## Migrating from TypeScript
-
-The TypeScript library surface has been dropped. Replace package imports with Rust crate dependencies. Use `TypeSafeClient` instead of `JevProvider`, `Router::new()` with `Route<T>` values instead of `defineRouter` and `route`, and `Slot<T>` with `complete()`, `branch()` and `run_tree()` for trees. The general-purpose `DecisionProgram` engine is not ported. Authorization, tools and effects remain host responsibilities.
+See the [CLI guide](guide.md) for interactive sessions, slash commands, journals, `decide`, and eval.
