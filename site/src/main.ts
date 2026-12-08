@@ -1,15 +1,12 @@
 import './style.css';
 import { imageRenderer, mountShader } from './shader';
-import { session } from './session';
+import { session, type StepKind } from './session';
 import decisionField from './shaders/decision-field.glsl?raw';
 import footerFlow from './shaders/footer-flow.glsl?raw';
 import ditherFade from './shaders/dither-fade.glsl?raw';
 
 const base = import.meta.env.BASE_URL;
 const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-/* Backgrounds */
-
 const narrow = window.matchMedia('(max-width: 760px)').matches;
 
 const heroCanvas = document.querySelector<HTMLCanvasElement>('canvas[data-shader="hero"]');
@@ -38,8 +35,6 @@ if (footerCanvas) {
   });
 }
 
-/* Dithered footer wordmark: render the fade shader and clip it to the text */
-
 const wordmark = document.querySelector<HTMLElement>('.wordmark');
 if (wordmark) {
   const render = imageRenderer(ditherFade, {
@@ -63,8 +58,6 @@ if (wordmark) {
     timer = window.setTimeout(paint, 150);
   });
 }
-
-/* Languages */
 
 const languages: [file: string, name: string][] = [
   ['python', 'Python'],
@@ -94,8 +87,6 @@ if (list) {
   }
 }
 
-/* Copy button */
-
 for (const button of document.querySelectorAll<HTMLButtonElement>('[data-copy]')) {
   const source = document.getElementById(button.dataset.copy ?? '');
   const label = button.querySelector('.install__label');
@@ -111,21 +102,30 @@ for (const button of document.querySelectorAll<HTMLButtonElement>('[data-copy]')
   });
 }
 
-/* Session: types the prompt, then reveals each line, then loops */
+const delayByKind: Record<StepKind, number> = {
+  header: 0,
+  prompt: 240,
+  meta: 200,
+  decision: 95,
+  card: 220,
+  approval: 240,
+  output: 120,
+  summary: 130,
+};
 
 const sessionEl = document.getElementById('session');
 if (sessionEl) {
-  const lines = session.map((segments) => {
+  const rows = session.map((entry) => {
     const line = document.createElement('span');
     line.className = 'line';
-    for (const [text, cls] of segments) {
+    for (const [text, cls] of entry.segments) {
       const span = document.createElement('span');
       if (cls) span.className = cls;
       span.textContent = text;
       line.append(span);
     }
     sessionEl.append(line);
-    return line;
+    return { kind: entry.kind, el: line };
   });
   const cursorLine = document.createElement('span');
   cursorLine.className = 'line';
@@ -133,33 +133,44 @@ if (sessionEl) {
   cursor.className = 'cursor';
   cursorLine.append(cursor);
   sessionEl.append(cursorLine);
-  const all = [...lines, cursorLine];
 
   if (!reduceMotion) {
-    const promptLength = session[0]?.[0]?.[0].length ?? 40;
+    const promptRow = session.find((entry) => entry.kind === 'prompt');
+    const promptLength = promptRow?.segments[0]?.[0].length ?? 68;
     sessionEl.style.setProperty('--prompt-steps', String(promptLength));
     const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
     let started = false;
 
     const play = async (): Promise<void> => {
       for (;;) {
-        all.forEach((line) => {
-          line.classList.remove('is-typing', 'is-in');
-          line.classList.add('is-hidden');
-        });
-        await wait(600);
-        const [prompt, ...rest] = all;
-        if (prompt) {
-          prompt.classList.remove('is-hidden');
-          prompt.classList.add('is-typing');
-          await wait(1800);
+        for (const row of rows) {
+          row.el.classList.remove('is-typing', 'is-in', 'is-resolved');
+          if (row.kind !== 'header') row.el.classList.add('is-hidden');
         }
-        for (const line of rest) {
-          await wait(160);
-          line.classList.remove('is-hidden');
-          line.classList.add('is-in');
+        cursorLine.classList.remove('is-in');
+        cursorLine.classList.add('is-hidden');
+        await wait(550);
+
+        for (const row of rows) {
+          if (row.kind === 'header') continue;
+          if (row.kind === 'prompt') {
+            row.el.classList.remove('is-hidden');
+            row.el.classList.add('is-typing');
+            await wait(1650);
+            continue;
+          }
+          await wait(delayByKind[row.kind]);
+          row.el.classList.remove('is-hidden');
+          row.el.classList.add('is-in');
+          if (row.kind === 'approval') {
+            await wait(950);
+            row.el.classList.add('is-resolved');
+          }
         }
-        await wait(3500);
+        await wait(140);
+        cursorLine.classList.remove('is-hidden');
+        cursorLine.classList.add('is-in');
+        await wait(3800);
       }
     };
 
