@@ -1,10 +1,10 @@
-type Seg = [text: string, cls?: string];
+type Segment = [text: string, cls?: string];
 
-export type StepKind = 'header' | 'prompt' | 'meta' | 'decision' | 'card' | 'approval' | 'output' | 'summary';
+export type StepKind = 'prompt' | 'meta' | 'decision' | 'card' | 'output' | 'summary';
 
 export interface SessionLine {
   kind: StepKind;
-  segments: Seg[];
+  segments: Segment[];
 }
 
 const decision = (key: string, value: string): SessionLine => ({
@@ -17,8 +17,6 @@ const decision = (key: string, value: string): SessionLine => ({
 });
 
 export const session: SessionLine[] = [
-  { kind: 'header', segments: [['Jev Code · jev-latest', 't-mute']] },
-  { kind: 'header', segments: [['Permissions: ask · /help · /exit', 't-mute']] },
   { kind: 'prompt', segments: [['› write hello.py that prints Hello, world! and then run it with python3', 't-prompt']] },
   { kind: 'meta', segments: [['── turn 1 · 0 files', 't-mute']] },
   decision('unit_count', '0'),
@@ -33,17 +31,8 @@ export const session: SessionLine[] = [
   { kind: 'output', segments: [['  │   1  ', 't-mute'], ["print('Hello, world!')", 't-code']] },
   { kind: 'meta', segments: [['── turn 2 · 1 file', 't-mute']] },
   decision('plan', 'plan_0'),
-  {
-    kind: 'approval',
-    segments: [
-      ['? Allow ', 't-warn'],
-      ["bash 'python3' 'hello.py'", 't-val'],
-      ['?  ', 't-warn'],
-      ['y allow · n deny · a always', 't-mute'],
-    ],
-  },
-  { kind: 'card', segments: [["✓ bash 'python3' 'hello.py' · exit 0 · 34 ms · 3 req", 't-ok']] },
   { kind: 'output', segments: [['  │ ', 't-mute'], ['Hello, world!']] },
+  { kind: 'card', segments: [["✓ bash 'python3' 'hello.py' · exit 0 · 34 ms · 3 req", 't-ok']] },
   { kind: 'meta', segments: [['── turn 3 · 1 file', 't-mute']] },
   { kind: 'card', segments: [['[completed]', 't-ok']] },
   { kind: 'summary', segments: [['  Wrote hello.py.']] },

@@ -1,41 +1,10 @@
 precision mediump float;
 
-/** @resolution */
 uniform vec2 u_resolution;
-
-/**
- * @label Ink
- * @color
- * @default #E23FB0
- */
 uniform vec3 u_ink;
-
-/**
- * @label Pixel size
- * @default 6
- * @range 1, 24
- */
 uniform float u_pixel;
-
-/**
- * @label Fade start
- * @default 0.15
- * @range 0, 1
- */
 uniform float u_start;
-
-/**
- * @label Fade end
- * @default 0.85
- * @range 0, 1
- */
 uniform float u_end;
-
-/**
- * @label Grain
- * @default 0.18
- * @range 0, 1
- */
 uniform float u_grain;
 
 float hash(vec2 p) {

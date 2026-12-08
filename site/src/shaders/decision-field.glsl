@@ -1,62 +1,13 @@
 precision mediump float;
 
-/** @resolution */
 uniform vec2 u_resolution;
-
-/**
- * @label Background
- * @color
- * @default #0A0A0D
- */
 uniform vec3 u_bg;
-
-/**
- * @label Ink
- * @color
- * @default #E23FB0
- */
 uniform vec3 u_ink;
-
-/**
- * @label Pixel size
- * @default 4
- * @range 1, 16
- */
 uniform float u_pixel;
-
-/**
- * @label Scale
- * @default 2.2
- * @range 0.5, 8
- */
 uniform float u_scale;
-
-/**
- * @label Focus X
- * @default 0.75
- * @range 0, 1
- */
 uniform float u_fx;
-
-/**
- * @label Focus Y
- * @default 0.5
- * @range 0, 1
- */
 uniform float u_fy;
-
-/**
- * @label Spread
- * @default 0.9
- * @range 0.1, 2
- */
 uniform float u_spread;
-
-/**
- * @label Seed
- * @default 3
- * @range 0, 100
- */
 uniform float u_seed;
 
 float hash(vec2 p) {

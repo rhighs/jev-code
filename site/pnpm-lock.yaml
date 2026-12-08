@@ -9,10 +9,10 @@ importers:
   .:
     devDependencies:
       typescript:
-        specifier: ^5.9.3
+        specifier: 5.9.3
         version: 5.9.3
       vite:
-        specifier: ^7.1.12
+        specifier: 7.3.7
         version: 7.3.7
 
 packages:

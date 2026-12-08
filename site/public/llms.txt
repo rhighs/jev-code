@@ -1,0 +1,10 @@
+# jev-code
+
+> MIT-licensed Rust coding agent and SDK that connects to Jev, TypeSafe AI's hosted decision model at api.typesafe.ai, to build validated syntax trees and run shell commands with user approval.
+
+## Documentation
+
+- [Repository overview](https://github.com/rhighs/jev-code/blob/main/README.md): Install instructions, architecture overview, and supported language adapters.
+- [CLI and runtime guide](https://github.com/rhighs/jev-code/blob/main/docs/guide.md): Commands, approval modes, credentials, data boundaries, and configuration reference.
+- [Rust SDK guide](https://github.com/rhighs/jev-code/blob/main/docs/sdk.md): Client types, typed decisions, routers, formal trees, and embedding patterns for jev-sdk and jev-core.
+- [Agent skill reference](https://github.com/rhighs/jev-code/blob/main/skills/jev-code/SKILL.md): Usage conventions for driving jev-code from another coding agent.

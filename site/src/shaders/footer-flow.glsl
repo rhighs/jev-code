@@ -1,51 +1,12 @@
 precision mediump float;
 
-/** @resolution */
 uniform vec2 u_resolution;
-
-/** @time */
 uniform float u_time;
-
-/**
- * @label Background
- * @color
- * @default #140A12
- */
 uniform vec3 u_bg;
-
-/**
- * @label Ink
- * @color
- * @default #6B1F5B
- */
 uniform vec3 u_ink;
-
-/**
- * @label Pixel size
- * @default 5
- * @range 1, 16
- */
 uniform float u_pixel;
-
-/**
- * @label Scale
- * @default 2.4
- * @range 0.5, 8
- */
 uniform float u_scale;
-
-/**
- * @label Speed
- * @default 0.06
- * @range 0, 0.5
- */
 uniform float u_speed;
-
-/**
- * @label Intensity
- * @default 1.6
- * @range 0, 4
- */
 uniform float u_intensity;
 
 float hash(vec2 p) {

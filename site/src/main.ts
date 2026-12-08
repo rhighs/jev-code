@@ -6,7 +6,7 @@ import footerFlow from './shaders/footer-flow.glsl?raw';
 import ditherFade from './shaders/dither-fade.glsl?raw';
 
 const base = import.meta.env.BASE_URL;
-const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const reduceMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
 const narrow = window.matchMedia('(max-width: 760px)').matches;
 
 const heroCanvas = document.querySelector<HTMLCanvasElement>('canvas[data-shader="hero"]');
@@ -16,6 +16,7 @@ if (heroCanvas) {
       ? { u_bg: '#140A12', u_ink: '#E23FB0', u_pixel: 3, u_scale: 1.6, u_fx: 0.22, u_fy: 0.86, u_spread: 0.3, u_seed: 3 }
       : { u_bg: '#140A12', u_ink: '#E23FB0', u_pixel: 4, u_scale: 2.2, u_fx: 0.8, u_fy: 0.72, u_spread: 0.44, u_seed: 3 },
     pixelUniforms: ['u_pixel'],
+    animate: false,
   });
 }
 
@@ -31,7 +32,7 @@ if (footerCanvas) {
       u_intensity: 1.25,
     },
     pixelUniforms: ['u_pixel'],
-    animate: true,
+    animate: false,
   });
 }
 
@@ -42,143 +43,278 @@ if (wordmark) {
     pixelUniforms: ['u_pixel'],
   });
   let painted = 0;
+
   const paint = (): void => {
     const { width, height } = wordmark.getBoundingClientRect();
-    if (Math.round(width) === painted || width === 0) return;
-    painted = Math.round(width);
+    const rounded = Math.round(width);
+    if (rounded === painted || width === 0) {
+      return;
+    }
+
+    painted = rounded;
     const image = render(width, height);
-    if (!image) return;
-    wordmark.style.backgroundImage = `url(${image})`;
+    if (!image) {
+      return;
+    }
+
+    wordmark.style.setProperty('--wordmark-bg', `url("${image}")`);
     wordmark.classList.add('is-dithered');
   };
+
   void document.fonts.ready.then(paint);
-  let timer = 0;
+
+  let resizeTimer = 0;
   window.addEventListener('resize', () => {
-    window.clearTimeout(timer);
-    timer = window.setTimeout(paint, 150);
+    window.clearTimeout(resizeTimer);
+    resizeTimer = window.setTimeout(paint, 150);
   });
 }
 
-const languages: [file: string, name: string][] = [
-  ['python', 'Python'],
-  ['typescript', 'TypeScript'],
-  ['javascript', 'JavaScript'],
-  ['gnubash', 'Bash'],
-  ['rust', 'Rust'],
-  ['go', 'Go'],
-  ['c', 'C'],
-  ['lua', 'Lua'],
-  ['ruby', 'Ruby'],
-];
-
-const list = document.getElementById('languages-list');
-if (list) {
-  for (const [file, name] of languages) {
-    const item = document.createElement('li');
-    const logo = document.createElement('span');
-    logo.className = 'languages__logo';
-    logo.setAttribute('aria-hidden', 'true');
+for (const item of document.querySelectorAll<HTMLLIElement>('#languages-list [data-lang]')) {
+  const file = item.dataset.lang;
+  const logo = item.querySelector<HTMLElement>('.languages-logo');
+  if (file && logo) {
     logo.style.setProperty('--logo', `url("${base}logos/${file}.svg")`);
-    const label = document.createElement('span');
-    label.className = 'languages__name';
-    label.textContent = name;
-    item.append(logo, label);
-    list.append(item);
   }
 }
 
+const copyStatus = document.getElementById('copy-status');
+
 for (const button of document.querySelectorAll<HTMLButtonElement>('[data-copy]')) {
-  const source = document.getElementById(button.dataset.copy ?? '');
-  const label = button.querySelector('.install__label');
+  const sourceId = button.dataset.copy ?? '';
+  const source = document.getElementById(sourceId);
+  const label = button.querySelector('.install-label');
+  let resetTimer = 0;
+
   button.addEventListener('click', async () => {
-    if (!source || !label) return;
+    if (!source || !label) {
+      return;
+    }
+
+    window.clearTimeout(resetTimer);
+    let announcement = '';
+
     try {
       await navigator.clipboard.writeText(source.textContent?.trim() ?? '');
       label.textContent = 'Copied';
+      announcement = 'Install command copied to clipboard.';
     } catch {
       label.textContent = 'Press Ctrl+C';
+      announcement = 'Clipboard unavailable. Press Ctrl+C to copy.';
     }
-    window.setTimeout(() => (label.textContent = 'Copy'), 1600);
+
+    if (copyStatus) {
+      copyStatus.textContent = '';
+      window.requestAnimationFrame(() => {
+        copyStatus.textContent = announcement;
+      });
+    }
+
+    resetTimer = window.setTimeout(() => {
+      label.textContent = 'Copy';
+    }, 1600);
   });
 }
 
 const delayByKind: Record<StepKind, number> = {
-  header: 0,
-  prompt: 240,
-  meta: 200,
-  decision: 95,
-  card: 220,
-  approval: 240,
+  prompt: 0,
+  meta: 180,
+  decision: 85,
+  card: 190,
   output: 120,
-  summary: 130,
+  summary: 120,
 };
 
 const sessionEl = document.getElementById('session');
+const controlButton = document.querySelector<HTMLButtonElement>('#session-control');
+
 if (sessionEl) {
+  const codeEl = sessionEl.querySelector('code') ?? document.createElement('code');
+  const fragment = document.createDocumentFragment();
+
   const rows = session.map((entry) => {
     const line = document.createElement('span');
     line.className = 'line';
+
     for (const [text, cls] of entry.segments) {
       const span = document.createElement('span');
-      if (cls) span.className = cls;
+      if (cls) {
+        span.className = cls;
+      }
+
       span.textContent = text;
       line.append(span);
     }
-    sessionEl.append(line);
+
+    fragment.append(line);
     return { kind: entry.kind, el: line };
   });
+
   const cursorLine = document.createElement('span');
   cursorLine.className = 'line';
   const cursor = document.createElement('span');
   cursor.className = 'cursor';
+  cursor.setAttribute('aria-hidden', 'true');
   cursorLine.append(cursor);
-  sessionEl.append(cursorLine);
+  fragment.append(cursorLine);
 
-  if (!reduceMotion) {
-    const promptRow = session.find((entry) => entry.kind === 'prompt');
-    const promptLength = promptRow?.segments[0]?.[0].length ?? 68;
-    sessionEl.style.setProperty('--prompt-steps', String(promptLength));
-    const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
-    let started = false;
-
-    const play = async (): Promise<void> => {
-      for (;;) {
-        for (const row of rows) {
-          row.el.classList.remove('is-typing', 'is-in', 'is-resolved');
-          if (row.kind !== 'header') row.el.classList.add('is-hidden');
-        }
-        cursorLine.classList.remove('is-in');
-        cursorLine.classList.add('is-hidden');
-        await wait(550);
-
-        for (const row of rows) {
-          if (row.kind === 'header') continue;
-          if (row.kind === 'prompt') {
-            row.el.classList.remove('is-hidden');
-            row.el.classList.add('is-typing');
-            await wait(1650);
-            continue;
-          }
-          await wait(delayByKind[row.kind]);
-          row.el.classList.remove('is-hidden');
-          row.el.classList.add('is-in');
-          if (row.kind === 'approval') {
-            await wait(950);
-            row.el.classList.add('is-resolved');
-          }
-        }
-        await wait(140);
-        cursorLine.classList.remove('is-hidden');
-        cursorLine.classList.add('is-in');
-        await wait(3800);
-      }
-    };
-
-    new IntersectionObserver(([entry]) => {
-      if (entry?.isIntersecting && !started) {
-        started = true;
-        void play();
-      }
-    }).observe(sessionEl);
+  codeEl.replaceChildren(fragment);
+  if (!codeEl.parentElement) {
+    sessionEl.append(codeEl);
   }
+
+  const promptRow = session.find((entry) => entry.kind === 'prompt');
+  const promptLength = promptRow?.segments[0]?.[0].length ?? 72;
+  sessionEl.style.setProperty('--prompt-steps', String(promptLength));
+
+  let runId = 0;
+  let stepTimer = 0;
+  let playing = false;
+  let hasTriggered = false;
+  let observer: IntersectionObserver | null = null;
+
+  const setControlState = (isPlaying: boolean): void => {
+    if (!controlButton) {
+      return;
+    }
+
+    controlButton.hidden = reduceMotionQuery.matches;
+    controlButton.textContent = isPlaying ? 'Pause' : 'Replay';
+  };
+
+  const showAllStatic = (): void => {
+    runId += 1;
+    window.clearTimeout(stepTimer);
+    playing = false;
+    sessionEl.classList.remove('is-playing');
+
+    for (const row of rows) {
+      row.el.classList.remove('is-hidden', 'is-typing', 'is-in');
+    }
+
+    cursorLine.classList.remove('is-hidden', 'is-in');
+    setControlState(false);
+  };
+
+  const waitStep = (ms: number, activeRun: number): Promise<boolean> =>
+    new Promise((resolve) => {
+      if (activeRun !== runId) {
+        resolve(false);
+        return;
+      }
+
+      stepTimer = window.setTimeout(() => {
+        resolve(activeRun === runId);
+      }, ms);
+    });
+
+  const playOnce = async (): Promise<void> => {
+    if (reduceMotionQuery.matches) {
+      showAllStatic();
+      return;
+    }
+
+    runId += 1;
+    const activeRun = runId;
+    window.clearTimeout(stepTimer);
+    playing = true;
+    sessionEl.classList.add('is-playing');
+    setControlState(true);
+
+    for (const row of rows) {
+      row.el.classList.remove('is-typing', 'is-in');
+      row.el.classList.add('is-hidden');
+    }
+
+    cursorLine.classList.remove('is-in');
+    cursorLine.classList.add('is-hidden');
+
+    for (const row of rows) {
+      if (activeRun !== runId) {
+        return;
+      }
+
+      if (row.kind === 'prompt') {
+        void row.el.offsetWidth;
+        row.el.classList.remove('is-hidden');
+        row.el.classList.add('is-typing');
+        const keepGoing = await waitStep(1400, activeRun);
+        if (!keepGoing) {
+          return;
+        }
+
+        continue;
+      }
+
+      const keepGoing = await waitStep(delayByKind[row.kind], activeRun);
+      if (!keepGoing) {
+        return;
+      }
+
+      row.el.classList.remove('is-hidden');
+      row.el.classList.add('is-in');
+    }
+
+    const keepGoing = await waitStep(140, activeRun);
+    if (!keepGoing) {
+      return;
+    }
+
+    cursorLine.classList.remove('is-hidden');
+    cursorLine.classList.add('is-in');
+    playing = false;
+    sessionEl.classList.remove('is-playing');
+    setControlState(false);
+  };
+
+  setControlState(false);
+
+  if (controlButton) {
+    controlButton.addEventListener('click', () => {
+      hasTriggered = true;
+      if (observer) {
+        observer.disconnect();
+        observer = null;
+      }
+
+      if (playing) {
+        showAllStatic();
+      } else {
+        void playOnce();
+      }
+    });
+  }
+
+  if (!reduceMotionQuery.matches) {
+    observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry?.isIntersecting && !hasTriggered) {
+          hasTriggered = true;
+          if (observer) {
+            observer.disconnect();
+            observer = null;
+          }
+
+          if (!reduceMotionQuery.matches) {
+            void playOnce();
+          }
+        }
+      },
+      { threshold: 0.2 },
+    );
+    observer.observe(sessionEl);
+  }
+
+  reduceMotionQuery.addEventListener('change', (event) => {
+    if (event.matches) {
+      if (observer) {
+        observer.disconnect();
+        observer = null;
+      }
+
+      showAllStatic();
+    } else {
+      setControlState(playing);
+    }
+  });
 }
