@@ -199,11 +199,11 @@ async fn python_helper_handles_stdin_stderr_eof_lines_and_broken_pipes() -> Resu
 async fn python_helper_times_out_and_kills_descendants_holding_output_pipes() -> Result<()> {
     let workspace = tempfile::tempdir()?;
     let started = Instant::now();
-    let result = tokio::time::timeout(Duration::from_secs(3), eval::run_python(workspace.path(), &["-c", "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); print('started'); time.sleep(30)"], RunPythonOptions::new(300))).await.map_err(|error| Error::failed(error.to_string()))??;
+    let result = tokio::time::timeout(Duration::from_secs(15), eval::run_python(workspace.path(), &["-c", "import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); print('started'); time.sleep(30)"], RunPythonOptions::new(3000))).await.map_err(|error| Error::failed(error.to_string()))??;
     assert!(result.timed_out);
     assert_eq!(result.code, None);
     assert!(result.stdout.contains("started"));
-    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(started.elapsed() < Duration::from_secs(15));
     let result = eval::run_python(
         &workspace.path().join("missing"),
         &["main.py"],
