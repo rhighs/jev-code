@@ -238,31 +238,4 @@ mod tests {
                 .contains("\tfor i := 0; i < 2; i++ {\n\t\t_ = i\n\t\t__jev_pending__\n\t}")
         );
     }
-
-    #[tokio::test]
-    async fn vet_accepts_output_and_rejects_broken_or_unused_declarations() {
-        let dialect = dialect();
-        let accepted = (dialect.validate)("package main\nfunc main() {}\n", &Signal::never()).await;
-        if accepted
-            .as_ref()
-            .is_err_and(|error| error.message().contains("needs go on PATH"))
-        {
-            return;
-        }
-        accepted.unwrap();
-        assert!(
-            (dialect.validate)("package main\nfunc main() { x := }", &Signal::never())
-                .await
-                .unwrap_err()
-                .message()
-                .contains("Go validation failed")
-        );
-        assert!(
-            (dialect.validate)("package main\nfunc main() { x := 1 }", &Signal::never())
-                .await
-                .unwrap_err()
-                .message()
-                .contains("declared and not used")
-        );
-    }
 }

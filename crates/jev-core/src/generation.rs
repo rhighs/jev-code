@@ -701,9 +701,14 @@ mod tests {
 
     #[test]
     fn fragments_are_individually_bounded_and_keep_whitespace() {
-        assert_eq!(
-            fragments_from(&["  one\n".to_owned(), "x".repeat(9000)]),
-            ["  one\n".to_owned(), "x".repeat(8000)]
-        );
+        assert!(fragments_from(&[]).is_empty());
+        let fragments = fragments_from(&[
+            "\t a\r\n".to_owned(),
+            "x".repeat(9000),
+            "\u{1f30d}".repeat(5000),
+        ]);
+        assert_eq!(fragments[0], "\t a\r\n");
+        assert_eq!(fragments[1].len(), 8000);
+        assert_eq!(fragments[2].encode_utf16().count(), 8000);
     }
 }

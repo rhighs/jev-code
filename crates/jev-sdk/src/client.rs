@@ -1,8 +1,8 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::fmt;
 use std::time::{Duration, SystemTime};
 
 use futures_util::future::BoxFuture;
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Map, Value, json};
 
 use crate::signal::Signal;
@@ -89,13 +89,24 @@ pub struct ClientConfig {
 }
 
 pub struct TypeSafeClient {
-    api_key: String,
+    authorization: HeaderValue,
     base_url: String,
     default_model: String,
     timeout_ms: u64,
     retry: RetryPolicy,
     http: reqwest::Client,
-    count: AtomicU64,
+}
+
+impl fmt::Debug for TypeSafeClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TypeSafeClient")
+            .field("api_key", &"[redacted]")
+            .field("base_url", &self.base_url)
+            .field("default_model", &self.default_model)
+            .field("timeout_ms", &self.timeout_ms)
+            .field("retry", &self.retry)
+            .finish_non_exhaustive()
+    }
 }
 
 fn env(name: &str) -> Option<String> {
@@ -120,10 +131,15 @@ impl TypeSafeClient {
     pub fn new(config: ClientConfig) -> Result<Self, ApiError> {
         let api_key = config.api_key.or_else(|| env("TYPESAFE_API_KEY")).ok_or_else(|| {
             ApiError::Config(
-                "No API key was provided. Pass `apiKey` to the TypeSafeClient constructor or set the TYPESAFE_API_KEY environment variable."
+                "No API key was provided. Pass `api_key` in `ClientConfig` or set the TYPESAFE_API_KEY environment variable."
                     .to_owned(),
             )
         })?;
+        let mut authorization =
+            HeaderValue::from_str(&format!("Bearer {api_key}")).map_err(|_| {
+                ApiError::Config("API key contains invalid HTTP header characters.".to_owned())
+            })?;
+        authorization.set_sensitive(true);
         let base_url = config
             .base_url
             .or_else(|| env("TYPESAFE_BASE_URL"))
@@ -137,17 +153,16 @@ impl TypeSafeClient {
         let timeout_ms = config.timeout_ms.unwrap_or(10_000);
         if timeout_ms == 0 {
             return Err(ApiError::Config(
-                "`timeout` must be a positive number of milliseconds, got 0.".to_owned(),
+                "`timeout_ms` must be a positive number of milliseconds, got 0.".to_owned(),
             ));
         }
         Ok(Self {
-            api_key,
+            authorization,
             base_url,
             default_model,
             timeout_ms,
             retry: config.retry.unwrap_or_default(),
             http: http_client()?,
-            count: AtomicU64::new(0),
         })
     }
 
@@ -193,18 +208,13 @@ impl TypeSafeClient {
         body: Option<&Value>,
         signal: &Signal,
     ) -> Result<Value, ApiError> {
-        self.count.fetch_add(1, Ordering::Relaxed);
         let url = format!("{}{path}", self.base_url);
         let payload = body.map(Value::to_string);
         let mut attempt: u32 = 0;
         loop {
             let retries_left = self.retry.max_retries.saturating_sub(attempt);
             let mut headers = HeaderMap::new();
-            insert(
-                &mut headers,
-                "authorization",
-                &format!("Bearer {}", self.api_key),
-            );
+            headers.insert(AUTHORIZATION, self.authorization.clone());
             insert(&mut headers, "accept", "application/json");
             insert(
                 &mut headers,
@@ -342,11 +352,14 @@ fn to_float(value: u64) -> f64 {
 }
 
 fn float_to_ms(value: f64) -> u64 {
-    let rounded = value.round();
-    if rounded <= 0.0 {
+    if value.is_nan() || value <= 0.0 {
         return 0;
     }
-    format!("{rounded:.0}").parse().unwrap_or(u64::MAX)
+    let rounded = value.round();
+    if !rounded.is_finite() || rounded >= 18_446_744_073_709_551_616.0 {
+        return u64::MAX;
+    }
+    rounded as u64
 }
 
 fn random_unit() -> f64 {
@@ -524,11 +537,10 @@ mod tests {
     async fn serve(responses: Vec<String>) -> (String, tokio::task::JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
-            .unwrap_or_else(|error| std::panic::panic_any(error.to_string()));
+            .expect("bind local test listener");
         let address = listener
             .local_addr()
-            .map(|address| address.to_string())
-            .unwrap_or_default();
+            .expect("read local test listener address");
         let handle = tokio::spawn(async move {
             let mut requests = Vec::new();
             for response in responses {
@@ -558,7 +570,7 @@ mod tests {
                 ..RetryPolicy::default()
             }),
         })
-        .unwrap_or_else(|error| std::panic::panic_any(error.to_string()))
+        .expect("create test client")
     }
 
     #[tokio::test]
@@ -571,7 +583,7 @@ mod tests {
             .system_one(&json!({ "a": 1 }), &questions, &Signal::never())
             .await;
         assert_eq!(result, Ok(json!({})));
-        let requests = handle.await.unwrap_or_default();
+        let requests = handle.await.expect("join test server");
         assert_eq!(requests.len(), 2);
         assert!(requests[0].starts_with("POST /v1/systemone"));
         assert!(requests[0].contains("authorization: Bearer sk-test-123456789"));
@@ -599,7 +611,20 @@ mod tests {
                 request_id: Some("r1".to_owned())
             })
         );
-        assert_eq!(handle.await.unwrap_or_default().len(), 1);
+        assert_eq!(handle.await.expect("join test server").len(), 1);
+    }
+
+    #[test]
+    fn rejects_invalid_header_api_key_and_redacts_debug() {
+        let invalid = TypeSafeClient::new(ClientConfig {
+            api_key: Some("bad\r\nkey".to_owned()),
+            ..ClientConfig::default()
+        });
+        assert!(matches!(invalid, Err(ApiError::Config(_))));
+        let valid = client("http://127.0.0.1:1".to_owned());
+        let formatted = format!("{valid:?}");
+        assert!(formatted.contains("[redacted]"), "{formatted}");
+        assert!(!formatted.contains("sk-test-123456789"), "{formatted}");
     }
 
     #[test]

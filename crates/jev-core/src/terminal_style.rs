@@ -1,10 +1,12 @@
+use std::fmt::Write;
 use std::sync::LazyLock;
 
 use regex::Regex;
+use unicode_width::UnicodeWidthChar;
 
-static TOKENS: LazyLock<Regex> = LazyLock::new(|| {
+static TOKENS: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(r#""(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|#.*$|\b(?:def|return|if|else|elif|for|while|in|import|from|as|break|continue|pass|True|False|None|const|let|function|export|true|false|null)\b|\b\d+(?:\.\d+)?\b"#)
-        .unwrap_or_else(|error| unreachable!("invalid token expression: {error}"))
+        .ok()
 });
 
 pub fn is_interactive_tty(stdin: bool, out: bool) -> bool {
@@ -27,7 +29,10 @@ pub fn highlight_code(line: &str, enabled: bool) -> String {
     if !enabled {
         return line.to_owned();
     }
-    TOKENS
+    let Some(tokens) = TOKENS.as_ref() else {
+        return line.to_owned();
+    };
+    tokens
         .replace_all(line, |captures: &regex::Captures<'_>| {
             let token = &captures[0];
             let code = match token.chars().next() {
@@ -105,7 +110,9 @@ pub fn display_text(text: &str) -> String {
             '\u{8}' => out.push_str("\\b"),
             '\u{c}' => out.push_str("\\f"),
             '\r' => out.push_str("\\r"),
-            '\u{0}'..='\u{1f}' => out.push_str(&format!("\\u{:04x}", u32::from(ch))),
+            '\u{0}'..='\u{1f}' => {
+                let _ = write!(out, "\\u{:04x}", u32::from(ch));
+            }
             _ => out.push(ch),
         }
     }
@@ -117,7 +124,7 @@ pub fn fit_line(text: &str, width: usize) -> String {
     let mut result = String::new();
     let mut used = 0;
     for ch in text.chars() {
-        let size = if u32::from(ch) >= 0x1100 { 2 } else { 1 };
+        let size = ch.width().unwrap_or(0);
         if used + size > width.saturating_sub(1) {
             result.push('…');
             break;
@@ -134,9 +141,6 @@ mod tests {
 
     #[test]
     fn color_requires_a_tty_without_no_color_or_a_dumb_terminal() {
-        assert!(is_interactive_tty(true, true));
-        assert!(!is_interactive_tty(false, true));
-        assert!(!is_interactive_tty(true, false));
         assert!(terminal_color(true, None, None));
         assert!(!terminal_color(false, None, None));
         assert!(!terminal_color(true, Some(""), Some("xterm")));
@@ -178,6 +182,7 @@ mod tests {
     fn clips_by_conservative_width_and_marks_newlines() {
         assert_eq!(fit_line("abcdef", 5), "abcd…");
         assert_eq!(fit_line("a\nb", 8), "a↵b");
+        assert_eq!(fit_line("a→b", 4), "a→b");
         assert_eq!(fit_line("界界", 4), "界…");
         assert_eq!(fit_line("", 0), "");
         assert_eq!(fit_line("x", 0), "…");

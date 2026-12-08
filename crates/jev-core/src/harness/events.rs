@@ -5,12 +5,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use jev_sdk::{Error, Result};
-use time::OffsetDateTime;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, oneshot};
 
 use super::EventHook;
-use crate::types::{EventBody, HarnessEvent};
+use crate::timing;
+use crate::types::{EventBody, HarnessEvent, uuid_v4};
 
 struct Request {
     event: HarnessEvent,
@@ -32,19 +32,7 @@ pub(super) struct Events {
 
 impl Events {
     pub fn new(hook: Option<EventHook>) -> Result<Self> {
-        let mut bytes = [0u8; 16];
-        getrandom::fill(&mut bytes).map_err(|error| Error::failed(error.to_string()))?;
-        bytes[6] = (bytes[6] & 15) | 64;
-        bytes[8] = (bytes[8] & 63) | 128;
-        let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-        let id = format!(
-            "{}-{}-{}-{}-{}",
-            &hex[..8],
-            &hex[8..12],
-            &hex[12..16],
-            &hex[16..20],
-            &hex[20..]
-        );
+        let id = uuid_v4()?;
         let (sender, mut receiver) = mpsc::unbounded_channel();
         tokio::spawn(async move {
             let mut journal = None;
@@ -92,7 +80,7 @@ impl Events {
         let event = HarnessEvent {
             body,
             run_id: self.id.clone(),
-            timestamp: timestamp(),
+            timestamp: timing::utc_now_rfc3339(),
             elapsed_ms: self.elapsed_ms(),
             turn: self.turn.load(Ordering::SeqCst),
         };
@@ -136,20 +124,6 @@ async fn deliver(
         hook(event).await?;
     }
     Ok(())
-}
-
-pub(super) fn timestamp() -> String {
-    let now = OffsetDateTime::now_utc();
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
-        now.year(),
-        u8::from(now.month()),
-        now.day(),
-        now.hour(),
-        now.minute(),
-        now.second(),
-        now.millisecond()
-    )
 }
 
 pub(super) fn millis(started: Instant) -> u64 {

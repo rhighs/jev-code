@@ -315,7 +315,7 @@ async fn action_max_tokens_retries_once_with_smaller_context_and_shared_accounti
 }
 
 #[tokio::test]
-async fn completion_max_tokens_retries_once_without_rejecting_finish() {
+async fn completion_max_tokens_retries_once_and_stops_on_repeated_failure() {
     let root = tempfile::tempdir().unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
     let requests = Arc::clone(&calls);
@@ -335,6 +335,30 @@ async fn completion_max_tokens_retries_once_without_rejecting_finish() {
     assert_eq!(result.status, RunStatus::Completed, "{}", result.summary);
     assert_eq!(result.requests, 3);
     assert!(result.records.is_empty());
+
+    let repeated_calls = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&repeated_calls);
+    let failing = ScriptedProvider::responder(Box::new(move |state, questions| {
+        if state["completionCheck"] == true {
+            observed.fetch_add(1, Ordering::SeqCst);
+            return Err(jev_sdk::ApiError::Status {
+                status: 422,
+                message: "max_tokens_exceeded: still over budget".to_owned(),
+                request_id: None,
+            });
+        }
+        Ok(response(
+            json!({"selection": choose("finish", &questions["selection"])}),
+        ))
+    }));
+    let result = Harness::new(options(root.path(), failing, Vec::new()))
+        .unwrap()
+        .run("Finish.", None)
+        .await
+        .unwrap();
+    assert_eq!(result.status, RunStatus::Error);
+    assert!(result.summary.contains("still over budget"));
+    assert_eq!(repeated_calls.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]

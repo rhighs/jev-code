@@ -57,7 +57,7 @@ pub async fn run(argv: &[String], cwd: &Path, tty: bool, theme: Theme) -> Result
     let controller = AbortController::new();
     let signal = controller.signal();
     if tty && !args.plain {
-        interactive(events, speed, controller, theme).await
+        interactive(events, warning, speed, controller, theme).await
     } else {
         if let Some(warning) = warning {
             writeln!(std::io::stderr(), "replay: {warning}")?;
@@ -89,6 +89,7 @@ pub async fn run(argv: &[String], cwd: &Path, tty: bool, theme: Theme) -> Result
 
 async fn interactive(
     events: Vec<HarnessEvent>,
+    warning: Option<String>,
     speed: f64,
     controller: AbortController,
     theme: Theme,
@@ -99,7 +100,7 @@ async fn interactive(
         "Replay - read-only. /exit to close.".to_owned(),
         Tone::Plain,
     ));
-    if let Some(warning) = replay::check_schema(&events)? {
+    if let Some(warning) = warning {
         let _ = updates.send(Update::Note(warning, Tone::Warning));
     }
     let mut ui = tokio::task::spawn_blocking(move || app::run(theme, &receiver, &commands));

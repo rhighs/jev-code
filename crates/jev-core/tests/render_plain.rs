@@ -1,6 +1,6 @@
 use jev_core::diff::{DiffKind, DiffLine};
 use jev_core::render_plain::{self, RenderOpts};
-use jev_core::transcript::{Body, Decision, Item, Live, Summary, ToolItem, ToolStatus, Transcript};
+use jev_core::transcript::{Body, Decision, Item, Live, Summary, ToolItem, ToolStatus};
 use jev_core::types::{DecisionOption, Limits, RunStatus, Usage};
 
 const OFF: RenderOpts = RenderOpts {
@@ -370,37 +370,14 @@ fn summaries_have_a_fixed_shape_with_limits_and_omitted_outcomes() {
 }
 
 #[test]
-fn live_area_shows_numbered_source_and_the_paired_decision_strip() {
+fn render_step_formats_unit_slot_production_and_search() {
     let mut card = tool();
     card.status = ToolStatus::Generating;
     card.duration_ms = None;
     let mut live = live(card);
-    live.path = Some("hello.py".to_owned());
-    live.source = Some("def greet(name):\n    __jev_pending__\n".to_owned());
     live.slot = Some("function_body".to_owned());
     live.production = Some("return".to_owned());
     live.unit = Some("greet".to_owned());
-    live.decision = Some(decision(
-        "return",
-        &[("return", 0.8), ("expr", 0.2)],
-        Some("function_body"),
-        Some("greet"),
-        false,
-    ));
-    let state = Transcript {
-        live: Some(live.clone()),
-        requests: 1,
-        ..Transcript::default()
-    };
-    assert_eq!(
-        render_plain::render_live(&live, &state, OFF, None),
-        [
-            "◔ write_file hello.py · generating · 1 req",
-            "  │   1  def greet(name):",
-            "  │   2      __jev_pending__",
-            "  function_body → return · 80% · 1 req"
-        ]
-    );
     assert_eq!(
         render_plain::render_step(&live, false),
         "  greet · function_body → return"
@@ -410,59 +387,10 @@ fn live_area_shows_numbered_source_and_the_paired_decision_strip() {
         render_plain::render_step(&live, true),
         "  search · greet · candidate 2 · kept"
     );
-    assert_eq!(
-        render_plain::render_live(&live, &state, OFF, Some(1))[1],
-        "  │   2      __jev_pending__"
-    );
-    assert!(
-        render_plain::render_live(&live, &state, OFF, None)
-            .contains(&"  search · greet · candidate 2 · kept".to_owned())
-    );
 }
 
 #[test]
-fn running_commands_show_the_last_six_lines_and_zero_height_keeps_only_the_strip() {
-    let mut card = tool();
-    card.tool = "bash".to_owned();
-    card.target = "python3 -m http.server".to_owned();
-    card.status = ToolStatus::Running;
-    card.duration_ms = None;
-    card.requests = 0;
-    let mut live = live(card);
-    live.output = (1..=8).map(|line| format!("line {line}\n")).collect();
-    let state = Transcript {
-        live: Some(live.clone()),
-        ..Transcript::default()
-    };
-    assert_eq!(
-        render_plain::render_live(&live, &state, OFF, None),
-        [
-            "◐ bash python3 -m http.server · running · 0 req",
-            "  │ line 3",
-            "  │ line 4",
-            "  │ line 5",
-            "  │ line 6",
-            "  │ line 7",
-            "  │ line 8",
-            "  choosing…"
-        ]
-    );
-    assert_eq!(
-        render_plain::render_live(&live, &state, OFF, Some(0)),
-        ["  choosing…"]
-    );
-    assert_eq!(
-        render_plain::render_live(&live, &state, OFF, Some(1)),
-        [
-            "◐ bash python3 -m http.server · running · 0 req",
-            "  │ line 8",
-            "  choosing…"
-        ]
-    );
-}
-
-#[test]
-fn awaiting_cards_remain_full_width_even_with_zero_height() {
+fn awaiting_cards_render_full_width_without_clipping() {
     let first = format!("echo {}", "a".repeat(100));
     let mut card = tool();
     card.tool = "bash".to_owned();
@@ -474,20 +402,7 @@ fn awaiting_cards_remain_full_width_even_with_zero_height() {
         lines: vec![first.clone(), "touch x".to_owned()],
         remaining: 0,
     });
-    let live = live(card);
-    let state = Transcript {
-        live: Some(live.clone()),
-        ..Transcript::default()
-    };
-    let pane = render_plain::render_live(
-        &live,
-        &state,
-        RenderOpts {
-            width: Some(40),
-            ..OFF
-        },
-        Some(0),
-    );
+    let pane = render_plain::render_item(&Item::Tool(card), OFF);
     assert_eq!(
         pane[0],
         format!("? bash {first} … · needs approval · 0 req")
@@ -509,25 +424,4 @@ fn fixed_width_escapes_controls_and_clips_without_emitting_terminal_codes() {
     assert!(!rows[0].contains('\u{1b}'));
     assert!(!rows[0].contains('\u{7}'));
     assert!(rows[0].ends_with('…'));
-}
-
-#[test]
-fn a_pending_live_card_keeps_the_empty_numbered_source_row() {
-    let mut card = tool();
-    card.status = ToolStatus::Pending;
-    card.duration_ms = None;
-    card.requests = 0;
-    let live = live(card);
-    let state = Transcript {
-        live: Some(live.clone()),
-        ..Transcript::default()
-    };
-    assert_eq!(
-        render_plain::render_live(&live, &state, OFF, None),
-        [
-            "○ write_file hello.py · pending · 0 req",
-            "  │   1  ",
-            "  choosing…"
-        ]
-    );
 }

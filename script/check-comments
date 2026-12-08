@@ -170,6 +170,45 @@ def find_dockerfile_comments(text: str) -> list[tuple[int, int]]:
     return hits
 
 
+def find_glsl_comments(text: str) -> list[tuple[int, int]]:
+    hits: list[tuple[int, int]] = []
+    i = 0
+    n = len(text)
+    line = 1
+    col = 1
+    in_block = False
+
+    while i < n:
+        ch = text[i]
+        if in_block:
+            if text.startswith("*/", i):
+                in_block = False
+                i += 2
+                col += 2
+                continue
+        else:
+            if text.startswith("/*", i):
+                hits.append((line, col))
+                in_block = True
+                i += 2
+                col += 2
+                continue
+            if text.startswith("//", i):
+                hits.append((line, col))
+                while i < n and text[i] != "\n":
+                    i += 1
+                continue
+
+        if ch == "\n":
+            line += 1
+            col = 1
+        else:
+            col += 1
+        i += 1
+
+    return hits
+
+
 def shebang_ext(path: pathlib.Path) -> str | None:
     try:
         first_line = path.read_bytes().split(b"\n", 1)[0].decode("utf-8", errors="ignore")
@@ -230,6 +269,14 @@ def main(argv: list[str]) -> int:
             for line_no, col_no in find_dockerfile_comments(text):
                 print(
                     f"{path}:{line_no}:{col_no}: error[no-comments-dockerfile]: Comments are banned (GEN-CS-001).",
+                    file=sys.stderr,
+                )
+                status = 1
+        elif path.suffix == ".glsl":
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for line_no, col_no in find_glsl_comments(text):
+                print(
+                    f"{path}:{line_no}:{col_no}: error[no-comments-glsl]: Comments are banned (GEN-CS-001).",
                     file=sys.stderr,
                 )
                 status = 1

@@ -31,6 +31,43 @@ use tokio::io::BufReader;
 const KEY_PROMPT: &str =
     "Paste your typesafe.ai API key (saved to ~/.config/jev-code/config.json): ";
 
+const DECIDE_HELP: &str = "\
+jev-code decide \"<question>\" --choices a,b [--json] [--truncate]
+jev-code decide --true \"<statement>\" [--threshold <0..1>] [--lines] [--json] [--truncate]
+jev-code decide --score \"<criteria>\" [--lines] [--json] [--truncate]
+jev-code decide --spec <file.json> [--json] [--truncate]
+
+Decide on stdin using typed Jev decisions. Failures exit 125.
+  --choices <a,b,...>  Choose one label; prints \"label confidence\" and exits with the label index
+  --true <statement>   Print probability; exits 0 at or above --threshold (default: 0.5)
+  --score <criteria>   Print expected score over a four-level rubric
+  --spec <file.json>   Run a JSON array of questions; prints one JSON line each
+  --threshold <0..1>   Cutoff for --true (default: 0.5)
+  --lines              With --true or --score: decide per stdin line, ranked best first
+  --truncate           Decide on the UTF-8 head when stdin exceeds the request limit
+  --json               Print each answer as a decision event
+  --help, -h           Show help
+";
+
+fn wants_decide_help(argv: &[String]) -> bool {
+    let mut words = argv.iter();
+    while let Some(word) = words.next() {
+        if word == "--" {
+            break;
+        }
+        if word == "--help" || word == "-h" {
+            return true;
+        }
+        if matches!(
+            word.as_str(),
+            "--choices" | "--true" | "--score" | "--spec" | "--threshold"
+        ) {
+            let _ = words.next();
+        }
+    }
+    false
+}
+
 struct Environment {
     values: IndexMap<String, String>,
     tty: bool,
@@ -89,7 +126,9 @@ async fn stdin_text(limit: usize, reject_long: bool) -> Result<String> {
         .await?;
     let text = String::from_utf8_lossy(&bytes);
     if reject_long && text.encode_utf16().count() > limit {
-        return Err(Error::failed("Stdin prompt exceeds 32000 characters."));
+        return Err(Error::failed(format!(
+            "Stdin prompt exceeds {limit} characters."
+        )));
     }
     Ok(text.into_owned())
 }
@@ -116,7 +155,7 @@ fn logout(environment: &Environment) -> Result<u8> {
     Ok(0)
 }
 
-async fn ast(args: &args::Args, workspace: &Path) -> Result<u8> {
+fn ast(args: &args::Args) -> Result<u8> {
     match args
         .words
         .iter()
@@ -125,42 +164,18 @@ async fn ast(args: &args::Args, workspace: &Path) -> Result<u8> {
         .collect::<Vec<_>>()
         .as_slice()
     {
-        ["install", module] => {
-            let installed = ast_adapters::install_ast_module(workspace, module).await?;
-            writeln!(
-                std::io::stdout(),
-                "Installed AST adapters: {}",
-                installed.join(", ")
-            )?;
-        }
-        ["remove", id] => {
-            ast_adapters::remove_ast_adapter(workspace, id).await?;
-            writeln!(std::io::stdout(), "Removed AST adapter: {id}")?;
-        }
         ["list"] => {
-            let installed = ast_adapters::load_installed_asts(workspace).await?;
-            for adapter in ast_adapters::AstRegistry::new(installed, true)?.list() {
+            for adapter in ast_adapters::AstRegistry::default().list() {
                 writeln!(
                     std::io::stdout(),
-                    "{}\t{}\t{}",
+                    "{}\t{}\tbuilt-in",
                     adapter.id,
                     adapter.extensions.join(", "),
-                    if adapter.id == "python"
-                        || ast_adapters::bundled_ast_adapters()
-                            .iter()
-                            .any(|bundled| bundled.id == adapter.id)
-                    {
-                        "built-in"
-                    } else {
-                        "installed"
-                    }
                 )?;
             }
         }
         _ => {
-            return Err(Error::failed(
-                "Use ast install <module>, ast list, or ast remove <id>.",
-            ));
+            return Err(Error::failed("Use ast list."));
         }
     }
     Ok(0)
@@ -236,6 +251,10 @@ async fn execute() -> Result<u8> {
             .await;
         }
         Some("decide") => {
+            if wants_decide_help(&argv[2..]) {
+                write!(std::io::stdout(), "{DECIDE_HELP}")?;
+                return Ok(0);
+            }
             let provider = match environment.provider(false).await {
                 Ok(provider) => provider,
                 Err(error) => {
@@ -263,15 +282,10 @@ async fn execute() -> Result<u8> {
     let workspace = cwd.join(args.workspace.as_deref().unwrap_or(Path::new(".")));
     let workspace = std::fs::canonicalize(workspace)?;
     if args.words.first().is_some_and(|word| word == "ast") {
-        return ast(&args, &workspace).await;
+        return ast(&args);
     }
     args.validate_modes(environment.tty)
         .map_err(Error::failed)?;
-    if args.tools.is_some() {
-        return Err(Error::failed(
-            "JavaScript tool modules are not supported by the Rust build. Register Rust tools through HarnessOptions::tools.",
-        ));
-    }
     let interactive = args.interactive(environment.tty);
     let prompt = match args.prompt_file.as_deref() {
         Some(path) if path == Path::new("-") => stdin_text(32_000, true).await?,
@@ -284,12 +298,7 @@ async fn execute() -> Result<u8> {
         ));
     }
     let provider = environment.provider(environment.tty).await?;
-    let mut adapters = ast_adapters::load_installed_asts(&workspace).await?;
-    for module in &args.asts {
-        adapters.extend(ast_adapters::load_ast_module(module)?);
-    }
     let mut options = HarnessOptions::new(workspace, provider);
-    options.ast_adapters = adapters;
     options.experimental_grid = args.experimental_grid;
     options.allow_outside_workspace = args.allow_outside;
     options.max_turns = args.max_turns.unwrap_or(options.max_turns);
@@ -334,7 +343,6 @@ async fn execute() -> Result<u8> {
         )
         .await
     } else {
-        let mut options = options;
         let prompt = if let Some(id) = &args.resume {
             let path = if id == "last" {
                 jev_core::replay::find_latest_journal(&cwd).await?

@@ -666,7 +666,7 @@ mod tests {
     }
 
     #[test]
-    fn parts_that_fit_are_returned_unchanged() {
+    fn over_the_cap_optional_parts_drop_newest_first_and_source_windows() {
         let (values, trimmed) = build_decision_context(&parts(), &measure_values, 100_000);
         assert!(trimmed.is_empty());
         assert_eq!(
@@ -674,10 +674,6 @@ mod tests {
             ["task", "core", "source", "recent", "plan"]
         );
         assert_eq!(values["source"], Value::String(source()));
-    }
-
-    #[test]
-    fn over_the_cap_optional_parts_drop_newest_first_and_source_windows() {
         let full = measure_values(
             &parts()
                 .into_iter()
@@ -724,24 +720,6 @@ mod tests {
 
     fn envelope(candidate: &State) -> usize {
         bytes(&json!({ "state": candidate }))
-    }
-
-    #[test]
-    fn fitting_states_are_returned_unchanged() {
-        let input = state(
-            json!({ "task": { "prompt": "small" }, "history": [{ "turn": 1, "tool": "read_file", "ok": true, "output": "ok" }], "recent": [] }),
-        );
-        let fit = fit_decision_state(
-            &input,
-            &envelope,
-            MAX_DECISION_REQUEST_BYTES,
-            &DECISION_COMPACTION,
-        );
-        assert!(!fit.over_budget);
-        assert!(fit.trimmed.is_empty());
-        assert_eq!(fit.state, input);
-        assert_eq!(fit.bytes, envelope(&input));
-        assert_eq!(fit.cap, MAX_DECISION_REQUEST_BYTES);
     }
 
     #[test]
@@ -797,16 +775,6 @@ mod tests {
     }
 
     #[test]
-    fn a_required_task_over_the_cap_reports_over_budget() {
-        let input =
-            state(json!({ "task": { "prompt": "x".repeat(30_000) }, "history": [], "recent": [] }));
-        let fit = fit_decision_state(&input, &envelope, 1000, &DECISION_COMPACTION);
-        assert!(fit.over_budget);
-        assert!(fit.bytes > 1000);
-        assert_eq!(text(&fit.state["task"]["prompt"]).len(), 30_000);
-    }
-
-    #[test]
     fn a_prior_failure_reason_survives_compaction() {
         let reason = "ERROR: no module named frobnicate";
         let input = state(
@@ -834,32 +802,6 @@ mod tests {
                 .to_string()
                 .contains(&"d".repeat(4000))
         );
-    }
-
-    #[test]
-    fn byte_helpers_measure_the_question_envelope() {
-        let input = state(json!({ "task": { "prompt": "x" } }));
-        let criteria: Criteria = [
-            ("a".to_owned(), "A.".to_owned()),
-            ("b".to_owned(), "B.".to_owned()),
-        ]
-        .into_iter()
-        .collect();
-        let choice = decision_choice_bytes(&input, "Choose.", &criteria);
-        assert_eq!(
-            choice,
-            bytes(
-                &json!({ "state": input, "questions": { "selection": { "type": "choice", "instructions": "Choose.", "criteria": { "a": "A.", "b": "B." } } } })
-            )
-        );
-        let probability = decision_probability_bytes(&input, "Are you sure?");
-        assert_eq!(
-            probability,
-            bytes(
-                &json!({ "state": input, "questions": { "verdict": { "type": "noul", "instructions": "Are you sure?" } } })
-            )
-        );
-        assert!(choice > probability);
     }
 
     fn action_measure(candidate: &State) -> usize {
@@ -930,12 +872,32 @@ mod tests {
     }
 
     #[test]
-    fn an_unshrinkable_action_state_reports_over_budget() {
-        let input = state(
+    fn budget_boundaries_return_unchanged_or_flag_over_budget() {
+        let small = state(
+            json!({ "task": { "prompt": "small" }, "history": [{ "turn": 1, "tool": "read_file", "ok": true, "output": "ok" }], "recent": [] }),
+        );
+        let fit = fit_decision_state(
+            &small,
+            &envelope,
+            MAX_DECISION_REQUEST_BYTES,
+            &DECISION_COMPACTION,
+        );
+        assert!(!fit.over_budget);
+        assert!(fit.trimmed.is_empty());
+        assert_eq!(fit.state, small);
+        assert_eq!(fit.bytes, envelope(&small));
+        assert_eq!(fit.cap, MAX_DECISION_REQUEST_BYTES);
+        let oversized =
+            state(json!({ "task": { "prompt": "x".repeat(30_000) }, "history": [], "recent": [] }));
+        let fit = fit_decision_state(&oversized, &envelope, 1000, &DECISION_COMPACTION);
+        assert!(fit.over_budget);
+        assert!(fit.bytes > 1000);
+        assert_eq!(text(&fit.state["task"]["prompt"]).len(), 30_000);
+        let unshrinkable = state(
             json!({ "task": { "prompt": "small task", "updates": [] }, "tools": [{ "description": "D".repeat(30_000) }] }),
         );
         let fit = fit_decision_state_degrading(
-            &input,
+            &unshrinkable,
             &action_measure,
             MAX_DECISION_REQUEST_BYTES,
             &ACTION_COMPACTION_LEVELS,

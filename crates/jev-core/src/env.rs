@@ -2,12 +2,8 @@ use std::path::Path;
 
 use indexmap::IndexMap;
 
-pub const PROJECT_ENV_ALLOWLIST: [&str; 4] = [
-    "TYPESAFE_API_KEY",
-    "TYPESAFE_DEFAULT_MODEL",
-    "TYPESAFE_LOG_LEVEL",
-    "NO_COLOR",
-];
+pub const PROJECT_ENV_ALLOWLIST: [&str; 3] =
+    ["TYPESAFE_API_KEY", "TYPESAFE_DEFAULT_MODEL", "NO_COLOR"];
 const SECRET_ENV: [&str; 2] = ["TYPESAFE_API_KEY", "JEV_GENERATION_API_KEY"];
 
 fn valid_key(key: &str) -> bool {
@@ -60,16 +56,27 @@ pub fn parse_dotenv(text: &str) -> IndexMap<String, String> {
 }
 
 fn unescape_double(value: &str) -> String {
-    let steps: [(&str, &str); 5] = [
-        ("\\n", "\n"),
-        ("\\r", "\r"),
-        ("\\t", "\t"),
-        ("\\\"", "\""),
-        ("\\\\", "\\"),
-    ];
-    steps
-        .iter()
-        .fold(value.to_owned(), |text, (from, to)| text.replace(from, to))
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 pub fn load_project_env(dir: &Path) -> std::io::Result<Vec<(String, String)>> {
@@ -102,26 +109,26 @@ mod tests {
     #[test]
     fn dotenv_parses_quotes_exports_and_comments() {
         let parsed = parse_dotenv(
-            "# c\nexport A=1\nB=\"x\\ny\"\nC='raw # kept'\nD=value # dropped\n1E=bad\nF\n",
+            "# c\nexport A=1\nB=\"x\\ny\"\nC='raw # kept'\nD=value # dropped\nE=\"a\\\\nb\"\n1E=bad\nF\n",
         );
         assert_eq!(parsed.get("A").map(String::as_str), Some("1"));
         assert_eq!(parsed.get("B").map(String::as_str), Some("x\ny"));
         assert_eq!(parsed.get("C").map(String::as_str), Some("raw # kept"));
         assert_eq!(parsed.get("D").map(String::as_str), Some("value"));
+        assert_eq!(parsed.get("E").map(String::as_str), Some("a\\nb"));
         assert!(!parsed.contains_key("1E"));
         assert!(!parsed.contains_key("F"));
     }
 
     #[test]
-    fn project_env_applies_only_allowlisted_keys() {
-        let dir =
-            tempfile::tempdir().unwrap_or_else(|error| std::panic::panic_any(error.to_string()));
-        std::fs::write(dir.path().join(".env"), "TYPESAFE_API_KEY=k\nPATH=/evil\n")
-            .unwrap_or_default();
-        let applied = load_project_env(dir.path()).unwrap_or_default();
+    fn project_env_applies_only_allowlisted_keys() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(dir.path().join(".env"), "TYPESAFE_API_KEY=k\nPATH=/evil\n")?;
+        let applied = load_project_env(dir.path())?;
         assert_eq!(
             applied,
             vec![("TYPESAFE_API_KEY".to_owned(), "k".to_owned())]
         );
+        Ok(())
     }
 }

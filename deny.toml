@@ -9,10 +9,8 @@ unmaintained = "workspace"
 confidence-threshold = 0.93
 allow = [
     "MIT",
-    "MIT-0",
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",
-    "BSD-2-Clause",
     "BSD-3-Clause",
     "ISC",
     "0BSD",
@@ -20,7 +18,6 @@ allow = [
     "Unicode-3.0",
     "CDLA-Permissive-2.0",
     "Unlicense",
-
     "BSL-1.0",
 ]
 

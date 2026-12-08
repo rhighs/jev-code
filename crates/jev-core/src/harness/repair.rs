@@ -9,7 +9,7 @@ use super::run::Run;
 use crate::generation::GenerateOptions;
 use crate::python_generation::{self, RepairOutcome, RepairedPython};
 use crate::python_units::{self, FailureAttribution};
-use crate::run_context::{DecisionSnapshot, LineMap, RunContext, RunStateSnapshot};
+use crate::run_context::{LineMap, RunContext, RunStateSnapshot};
 use crate::types::{
     EventBody, FieldKind, Tool, ToolArgs, ToolRecord, ToolRepairRecord, ToolStartData,
 };
@@ -17,7 +17,6 @@ use crate::types::{
 struct RepairSnapshot {
     context: RunContext,
     files: Vec<(String, Option<String>, Option<LineMap>)>,
-    decisions: Vec<DecisionSnapshot>,
     state: Option<RunStateSnapshot>,
 }
 
@@ -28,7 +27,6 @@ impl Drop for RepairSnapshot {
                 let _ = self.context.restore_file(&path, source, lines);
             }
             let _ = self.context.restore_run_state(state);
-            let _ = self.context.restore_decisions(&self.decisions);
         }
     }
 }
@@ -184,7 +182,7 @@ impl Run<'_> {
                     .await
                     .unwrap_or_else(|error| Verification {
                         ok: false,
-                        reason: format!("verifier threw: {error}"),
+                        reason: format!("verifier failed: {error}"),
                     }))
             })
             .await
@@ -279,7 +277,6 @@ impl Run<'_> {
                     ))
                 })
                 .collect::<Result<_>>()?,
-            decisions: context.snapshot_decisions()?,
             state: Some(context.snapshot_run_state()?),
         };
         match python_generation::repair_python_failure(

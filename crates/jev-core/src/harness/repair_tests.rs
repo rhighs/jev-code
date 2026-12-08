@@ -278,7 +278,7 @@ async fn declined_repair_restores_sources_line_maps_and_decision_choices() {
             let snapshots = (
                 context.run_context.source_for("main.py")?,
                 context.run_context.lines_for("main.py")?,
-                context.run_context.snapshot_decisions()?,
+                context.run_context.snapshot_run_state()?,
             );
             let previous = checked.lock().unwrap().clone();
             if let Some(previous) = previous {
@@ -297,15 +297,7 @@ async fn declined_repair_restores_sources_line_maps_and_decision_choices() {
         Box::pin(async move {
             assert_eq!(context.source_for("main.py")?, expected.0);
             assert_eq!(context.lines_for("main.py")?, expected.1);
-            let decisions = context.snapshot_decisions()?;
-            for previous in expected.2 {
-                assert_eq!(
-                    decisions
-                        .iter()
-                        .find(|entry| entry.decision_id == previous.decision_id),
-                    Some(&previous)
-                );
-            }
+            assert_eq!(context.snapshot_run_state()?, expected.2);
             Ok(Verification {
                 ok: true,
                 reason: String::new(),

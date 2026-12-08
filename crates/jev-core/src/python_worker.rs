@@ -610,7 +610,7 @@ mod tests {
     }
 
     fn kill(pid: Option<u32>) {
-        let pid = pid.unwrap_or_default().to_string();
+        let pid = pid.expect("expected live child pid").to_string();
         let status = std::process::Command::new("kill")
             .args(["-9", &pid])
             .status();
@@ -664,15 +664,11 @@ mod tests {
         assert_eq!(worker.spawn_count(), 1);
         worker.dispose();
         assert!(!worker.alive());
-    }
-
-    #[tokio::test]
-    async fn fifty_sequential_renders_reuse_one_child() {
-        let worker = PythonWorker::default();
-        for _ in 0..50 {
-            assert_eq!(unparse(&worker).await.ok(), Some(json!("")));
-        }
-        assert_eq!(worker.spawn_count(), 1);
+        assert!(
+            unparse(&worker)
+                .await
+                .is_err_and(|error| error.message().contains("disposed"))
+        );
     }
 
     #[tokio::test]
@@ -841,18 +837,5 @@ mod tests {
             .run(PythonOperation::Project, &valid_project, call())
             .await;
         assert_eq!(again.ok(), Some(Value::Null));
-    }
-
-    #[tokio::test]
-    async fn disposal_stops_the_child_and_rejects_later_calls() {
-        let worker = PythonWorker::default();
-        assert!(unparse(&worker).await.is_ok());
-        worker.dispose();
-        assert!(!worker.alive());
-        assert!(
-            unparse(&worker)
-                .await
-                .is_err_and(|error| error.message().contains("disposed"))
-        );
     }
 }

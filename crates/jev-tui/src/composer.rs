@@ -34,6 +34,7 @@ pub struct Composer {
     draft: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct View {
     pub lines: Vec<Line<'static>>,
     pub cursor: (u16, u16),
@@ -44,6 +45,7 @@ impl Composer {
         Self::default()
     }
 
+    #[cfg(test)]
     pub fn text(&self) -> &str {
         &self.text
     }

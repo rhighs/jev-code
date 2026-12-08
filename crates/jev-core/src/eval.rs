@@ -6,9 +6,8 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use jev_sdk::{DecisionProvider, Error, Result};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
-use time::OffsetDateTime;
 use tokio::process::Command;
 
 use crate::env;
@@ -31,16 +30,77 @@ pub struct CheckResult {
 pub type Checker = Arc<dyn Fn(PathBuf) -> BoxFuture<'static, Result<CheckResult>> + Send + Sync>;
 pub type RecordHook = Arc<dyn Fn(&EvalRecord) + Send + Sync>;
 
+fn deserialize_u64_limit<'de, D: Deserializer<'de>>(
+    deserializer: D,
+    field: &str,
+) -> std::result::Result<Option<u64>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    value
+        .as_f64()
+        .filter(|limit| {
+            limit.is_finite()
+                && limit.fract() == 0.0
+                && *limit >= 1.0
+                && *limit <= 9_007_199_254_740_991.0
+        })
+        .map(|limit| Some(limit as u64))
+        .ok_or_else(|| {
+            serde::de::Error::custom(format!("limit {field} must be a positive integer."))
+        })
+}
+
+fn deserialize_max_turns<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<u64>, D::Error> {
+    deserialize_u64_limit(deserializer, "maxTurns")
+}
+
+fn deserialize_max_requests<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<u64>, D::Error> {
+    deserialize_u64_limit(deserializer, "maxRequests")
+}
+
+fn deserialize_max_generation_steps<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<usize>, D::Error> {
+    deserialize_u64_limit(deserializer, "maxGenerationSteps")?
+        .map(|limit| usize::try_from(limit).map_err(serde::de::Error::custom))
+        .transpose()
+}
+
+fn deserialize_max_run_ms<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<u64>, D::Error> {
+    deserialize_u64_limit(deserializer, "maxRunMs")
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TaskLimits {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_max_turns"
+    )]
     pub max_turns: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_max_requests"
+    )]
     pub max_requests: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_max_generation_steps"
+    )]
     pub max_generation_steps: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_max_run_ms"
+    )]
     pub max_run_ms: Option<u64>,
 }
 
@@ -88,48 +148,27 @@ pub async fn load_task(dir: &Path, checker: Option<Checker>) -> Result<EvalTask>
         .as_str()
         .filter(|stage| !stage.is_empty())
         .ok_or_else(|| Error::failed(format!("{}: task.json needs a stage.", dir.display())))?;
-    let mut limits = TaskLimits::default();
-    if let Some(value) = raw.get("limits").filter(|value| !value.is_null()) {
-        let values = value.as_object().ok_or_else(|| {
-            Error::failed(format!("{}: limits must be an object.", dir.display()))
-        })?;
-        for (key, value) in values {
-            if !matches!(
-                key.as_str(),
-                "maxTurns" | "maxRequests" | "maxGenerationSteps" | "maxRunMs"
-            ) {
-                return Err(Error::failed(format!(
-                    "{}: unknown limit {key}.",
-                    dir.display()
-                )));
-            }
-            let limit = value
-                .as_f64()
-                .filter(|value| {
-                    value.is_finite()
-                        && value.fract() == 0.0
-                        && *value >= 1.0
-                        && *value <= 9_007_199_254_740_991.0
-                })
-                .ok_or_else(|| {
-                    Error::failed(format!(
-                        "{}: limit {key} must be a positive integer.",
-                        dir.display()
-                    ))
-                })? as u64;
-            match key.as_str() {
-                "maxTurns" => limits.max_turns = Some(limit),
-                "maxRequests" => limits.max_requests = Some(limit),
-                "maxGenerationSteps" => {
-                    limits.max_generation_steps = Some(
-                        usize::try_from(limit).map_err(|error| Error::failed(error.to_string()))?,
-                    )
-                }
-                "maxRunMs" => limits.max_run_ms = Some(limit),
-                _ => {}
-            }
+    let limits = match raw.get("limits").filter(|value| !value.is_null()) {
+        Some(value) if !value.is_object() => {
+            return Err(Error::failed(format!(
+                "{}: limits must be an object.",
+                dir.display()
+            )));
         }
-    }
+        Some(value) => serde_json::from_value::<TaskLimits>(value.clone()).map_err(|error| {
+            let detail = error.to_string();
+            let message = if let Some(key) = detail
+                .strip_prefix("unknown field `")
+                .and_then(|rest| rest.split('`').next())
+            {
+                format!("unknown limit {key}.")
+            } else {
+                detail
+            };
+            Error::failed(format!("{}: {message}", dir.display()))
+        })?,
+        None => TaskLimits::default(),
+    };
     let name = dir
         .file_name()
         .and_then(|name| name.to_str())
@@ -245,16 +284,9 @@ pub async fn run_eval(opts: RunEvalOptions) -> Result<Vec<EvalRecord>> {
         .recursive(true)
         .mode(0o700)
         .create(&dir)?;
-    let now = OffsetDateTime::now_utc();
     let file = dir.join(format!(
-        "{:04}-{:02}-{:02}T{:02}-{:02}-{:02}-{:03}Z.json",
-        now.year(),
-        u8::from(now.month()),
-        now.day(),
-        now.hour(),
-        now.minute(),
-        now.second(),
-        now.millisecond()
+        "{}.json",
+        timing::utc_now_rfc3339().replace([':', '.'], "-")
     ));
     let mut records = Vec::new();
     for task in tasks {
@@ -297,7 +329,7 @@ pub async fn run_eval(opts: RunEvalOptions) -> Result<Vec<EvalRecord>> {
                 .await
                 .unwrap_or_else(|error| CheckResult {
                     ok: false,
-                    reason: format!("checker threw: {error}"),
+                    reason: format!("checker failed: {error}"),
                 })
         } else {
             CheckResult {

@@ -104,10 +104,6 @@ pub fn format_hunk(hunk: &[DiffLine]) -> Vec<String> {
 mod tests {
     use super::*;
 
-    fn show(hunk: &[DiffLine]) -> Vec<String> {
-        format_hunk(hunk)
-    }
-
     #[test]
     fn changed_lines_have_two_context_lines_on_either_side() {
         let before = "a\nb\nc\nd\nprint('Correct', None)\ne\nf\ng\nh\n";
@@ -135,6 +131,7 @@ mod tests {
             format_hunk(&diff_lines("a\nb", "c\nd", 2)),
             ["-a", "-b", "+c", "+d"]
         );
+        assert_eq!(format_hunk(&diff_lines("", "x", 2)), ["+x"]);
     }
 
     #[test]
@@ -157,21 +154,9 @@ mod tests {
                 "+Y"
             ]
         );
-    }
-
-    #[test]
-    fn keeps_context_around_changes_and_skips_the_rest() {
-        let before = "a\nb\nc\nd\ne\nf\ng\n";
-        let after = "a\nb\nc\nD\ne\nf\ng\n";
         assert_eq!(
-            show(&diff_lines(before, after, 1)),
-            [" c", "-d", "+D", " e"]
-        );
-        assert_eq!(
-            show(&diff_lines("a\nx\nb\nc\nd\ny\n", "a\nX\nb\nc\nd\nY\n", 0)),
+            format_hunk(&diff_lines("a\nx\nb\nc\nd\ny\n", "a\nX\nb\nc\nd\nY\n", 0)),
             ["-x", "+X", "…3 unchanged lines", "-y", "+Y"]
         );
-        assert!(diff_lines("same", "same", 2).is_empty());
-        assert_eq!(show(&diff_lines("", "x", 2)), ["+x"]);
     }
 }

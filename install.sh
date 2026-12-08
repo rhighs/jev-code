@@ -39,7 +39,7 @@ if [ -z "$tag" ]; then
     || fail 'Could not resolve the latest Jev Code release.'
   tag="${latest_url##*/}"
 fi
-[[ "$tag" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+ ]] || fail "Invalid Jev Code release version: $tag"
+[[ "$tag" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]] || fail "Invalid Jev Code release version: $tag"
 tag="v${tag#v}"
 base="${JEV_RELEASE_BASE:-https://github.com/rhighs/jev-code/releases/download/$tag}"
 
@@ -63,7 +63,7 @@ else
   replace_symlink() { mv -fh "$1" "$2"; }
 fi
 
-printf 'Downloading Jev Code %s for %s-%s…\n' "$tag" "$platform" "$arch"
+printf 'Downloading Jev Code %s for %s-%s...\n' "$tag" "$platform" "$arch"
 fetch "$base/SHA256SUMS" "$staging/SHA256SUMS"
 fetch "$base/$asset" "$staging/$asset"
 checksum="$(awk -v name="$asset" '$2 == name || $2 == "*" name { print $1; exit }' "$staging/SHA256SUMS")"
@@ -74,7 +74,7 @@ chmod 755 "$staging/$asset"
 "$staging/$asset" --help >/dev/null || fail 'The downloaded Jev Code binary did not run.'
 rm -f "$staging/SHA256SUMS"
 
-printf 'Installing Jev Code…\n'
+printf 'Installing Jev Code...\n'
 release="$(mktemp -d "$install_root/releases/${tag#v}-$platform-$arch.XXXXXX")"
 mv "$staging/$asset" "$release/jev-code"
 printf 'Jev Code release\n' > "$release/.jev-release"
@@ -99,6 +99,6 @@ done
 printf '\nInstalled Jev Code: %s\nRun: %s\n' "$launcher" "$launcher"
 case ":$PATH:" in *":$bin_root:"*) ;; *) printf 'For this shell: export PATH=%q:"%s"\n' "$bin_root" "\$PATH" ;; esac
 if ! command -v python3 >/dev/null || ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null; then
-  printf 'Python AST generation needs Python 3.9+ (python3 on PATH). Bash and installed adapters work without it.\n'
+  printf 'Python AST generation needs Python 3.9+ (python3 on PATH). Other built-in adapters work without it.\n'
 fi
-printf 'Set TYPESAFE_API_KEY in your environment or project .env before your first task.\n'
+printf 'Run jev-code login or set TYPESAFE_API_KEY before your first task.\n'

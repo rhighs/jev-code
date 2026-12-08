@@ -40,7 +40,7 @@ jobs:
         run: |
           set -euo pipefail
           pipx install ast-grep-cli==0.51.3
-          if ! command -v shellcheck >/dev/null; then brew install shellcheck; fi
+          if ! command -v shellcheck >/dev/null; then if command -v brew >/dev/null; then brew install shellcheck; else sudo apt-get update && sudo apt-get install -y shellcheck; fi; fi
           cargo install --locked cargo-deny@0.20.2
       - run: ./script/check
       - run: cargo build --locked --release -p jev-code

@@ -134,10 +134,6 @@ pub fn wrap(line: Line<'static>, max: usize) -> Vec<Line<'static>> {
         .collect()
 }
 
-pub fn wrap_all(lines: Vec<Line<'static>>, max: usize) -> Vec<Line<'static>> {
-    lines.into_iter().flat_map(|line| wrap(line, max)).collect()
-}
-
 fn push(rows: &mut [Vec<Span<'static>>], text: String, style: Style) {
     let Some(row) = rows.last_mut() else {
         return;
@@ -172,9 +168,7 @@ mod tests {
 
     #[test]
     fn sanitise_drops_escapes_and_controls() {
-        assert_eq!(sanitise("a\u{1b}[31mb\u{1b}[0m\u{7}c\td"), "abc\td");
-        assert_eq!(sanitise("x\u{1b}]8;;http://a\u{1b}\\y"), "xy");
-        assert_eq!(one_line("  a\n\n b\t c "), "a b  c");
+        assert_eq!(one_line("  a\u{1b}[31m\n\n b\t c\u{1b}[0m "), "a b  c");
     }
 
     #[test]

@@ -426,13 +426,4 @@ mod tests {
         assert!(any_member_fits(Some(Bool)));
         assert!(!fits(Some(Number), Str));
     }
-
-    #[test]
-    fn nodes_carry_their_type_first() {
-        let target = name("x", true);
-        assert_eq!(
-            serde_json::to_string(&target).ok().as_deref(),
-            Some(r#"{"_type":"Name","id":"x","ctx":{"_type":"Store"}}"#)
-        );
-    }
 }

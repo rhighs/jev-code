@@ -2,48 +2,49 @@ jev-code [options] ["your coding task"]
 
 Starts an interactive coding session in a terminal. Use -p for one-shot tasks.
 
-  --workspace <path>       Working directory (default: current directory)
-  --prompt-file <path>     Read a task from a UTF-8 file; - reads stdin
+Options:
+  --workspace <path>      Working directory (default: current directory)
+  --prompt-file <path>    Read a task from a UTF-8 file; - reads stdin
   --interactive           Force interactive mode (including with --prompt-file)
   --print, -p             Run one task and exit
   --yes                   Execute agent tool calls without confirmation
   --confirm-writes        Also confirm file mutations
-  --allow-outside          Allow direct file tools to address paths outside workspace
-  --max-turns <n>          Action budget (default: 50)
-  --max-requests <n>       Jev request budget (default: 512)
-  --max-steps <n>          Maximum AST productions or grid cells per field (default: 256)
-  --grid-batch-size <n>    Character Choices per request (default: 8, max: 128)
+  --allow-outside         Allow direct file tools to address paths outside workspace
+  --max-turns <n>         Action budget (default: 50)
+  --max-requests <n>      Jev request budget (default: 512)
+  --max-steps <n>         Maximum AST productions or grid cells per field (default: 256)
+  --grid-batch-size <n>   Character choices per request (default: 8, max: 128)
   --concurrency <n>       In-flight Jev requests shared by parallel units and grids (default: 4, max: 16)
   --search-width <n>      Candidates generated per Python unit; the best survivor is kept (default: 1, max: 8)
-  --timeout-ms <n>         Total run time (default: 300000)
-  --tools <module>        Rejected: JavaScript tool modules need a Rust build
-  --asts <module>         Use a bundled AST adapter for this session (repeatable, builtin:<id>)
-  --trust-asts            Accepted for compatibility; installed JavaScript adapters stay unsupported
-  --experimental-grid    Opt into character-grid fallback (slow/unreliable)
-  ast install <module>    Accept a bundled adapter id (builtin:<id>); JavaScript modules are rejected
-  ast list               List available AST adapters
-  ast remove <id>         Remove an installed adapter
-  eval [task]             Run the live eval ladder (dev-only, implies --yes; honors --search-width)
-  eval compare <a> <b>    Compare two .jev/eval record files
-  decide "<q>" --choices a,b  Ask one choice over stdin; prints "label confidence", exits with the label index
-  decide --true "<statement>" Print the probability the statement holds for stdin; exits 0 at or above --threshold (0.5)
-  decide --score "<criteria>" Print the expected level over a four-level rubric for stdin
-  decide --spec <file.json>   Run [{ question, choices } | { true, threshold? } | { score }] over stdin; one JSON line each
-    --lines                   With --true or --score: one request per stdin line, ranked best first
-    --json                    Print each decide answer as a decision event; failures exit 125
-  login                   Enter your typesafe.ai API key and save it under ~/.config/jev-code
-  logout                  Forget the saved API key
-  replay <run-id>         Render a saved .jev/runs or .jev/eval journal through the transcript
-    --speed <x>               Pace events at x times real time (default: instant; gaps capped at 2 s)
-    --plain                   Print cards as text instead of the terminal view
+  --timeout-ms <n>        Total run time in milliseconds (default: 300000)
+  --experimental-grid     Opt into character-grid fallback (slow and unreliable)
   --resume <run-id|last>  Continue an interrupted run from its .jev/runs journal (no prompt)
-  --eval-out <dir>        Directory for .jev/eval records (default: current directory)
   --json                  Emit JSONL events on stdout
   --no-journal            Disable .jev/runs JSONL persistence
-  --help                  Show help
+  --version, -v           Show version
+  --help, -h              Show help
 
-The first run asks for your API key; TYPESAFE_API_KEY in the environment overrides the saved one. Ctrl-C cancels the current run.
+Commands:
+  login                        Enter your typesafe.ai API key and save it under ~/.config/jev-code
+  logout                       Forget the saved API key
+  ast list                     List available AST adapters
+  eval [task]                  Run the live eval ladder (implies --yes; accepts --eval-out and --search-width)
+  eval list                    List available eval tasks
+  eval compare <a> <b>         Compare two .jev/eval record files
+  replay <run-id|file.jsonl>   Render a saved journal or JSONL file through the transcript
+    --speed <x>                Pace events at x times real time (default: instant; gaps capped at 2 s)
+    --plain                    Print cards as text instead of the terminal view
+  decide "<q>" --choices a,b   Ask one choice over stdin; prints "label confidence" and exits with the label index
+  decide --true "<statement>"  Print probability for stdin; exits 0 at or above --threshold (default: 0.5)
+  decide --score "<criteria>"  Print expected level over a four-level rubric for stdin
+  decide --spec <file.json>    Run [{ question, choices } | { true, threshold? } | { score }] over stdin
+    --lines                    With --true or --score: decide per stdin line, ranked best first
+    --truncate                 Decide on the UTF-8 head when stdin exceeds the request limit
+    --json                     Print each decide answer as a decision event; failures exit 125
+
+The first run asks for your API key; TYPESAFE_API_KEY in the environment overrides the saved one.
+Ctrl-C cancels the current run.
 Direct file tools stay in the workspace unless --allow-outside is set.
-Bash is an ordinary host shell, with the workspace as its initial directory.
+Bash is an ordinary host shell with the workspace as its initial directory.
 --resume continues a blocked, limited, cancelled, or errored run from its journal; completed runs,
 eval journals (temporary workspaces), and workspaces other than the journal's are refused.

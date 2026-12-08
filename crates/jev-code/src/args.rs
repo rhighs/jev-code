@@ -39,12 +39,6 @@ pub struct Args {
     #[arg(long, value_parser = positive)]
     pub timeout_ms: Option<u64>,
     #[arg(long)]
-    pub asts: Vec<String>,
-    #[arg(long)]
-    pub trust_asts: bool,
-    #[arg(long)]
-    pub tools: Option<PathBuf>,
-    #[arg(long)]
     pub experimental_grid: bool,
     #[arg(long, value_parser = positive)]
     pub concurrency: Option<u64>,
@@ -54,8 +48,6 @@ pub struct Args {
     pub allow_outside: bool,
     #[arg(long)]
     pub json: bool,
-    #[arg(long)]
-    pub eval_out: Option<PathBuf>,
     #[arg(long)]
     pub resume: Option<String>,
     pub words: Vec<String>,
@@ -77,13 +69,7 @@ impl Args {
     pub fn parse_from(
         args: impl IntoIterator<Item = impl Into<OsString> + Clone>,
     ) -> Result<Self, String> {
-        let args = Self::try_parse_from(args).map_err(|error| error.to_string())?;
-        if !args.help && !args.version && args.words.first().is_some_and(|word| word == "provider")
-        {
-            return Err("Unknown command: provider.".to_owned());
-        }
-
-        Ok(args)
+        Self::try_parse_from(args).map_err(|error| error.to_string())
     }
 
     pub fn validate_modes(&self, tty: bool) -> Result<(), String> {
@@ -150,17 +136,13 @@ mod tests {
     use super::Args;
 
     #[test]
-    fn flags_aliases_and_repeated_values() -> Result<(), String> {
+    fn flags_and_aliases() -> Result<(), String> {
         let args = Args::parse_from([
             "jev-code",
             "--workspace",
             "/tmp/work",
             "--yes",
             "-p",
-            "--asts",
-            "a",
-            "--asts",
-            "b",
             "--max-requests",
             "200",
             "--max-steps",
@@ -175,7 +157,6 @@ mod tests {
             Some(std::path::Path::new("/tmp/work"))
         );
         assert!(args.yes && args.print);
-        assert_eq!(args.asts, ["a", "b"]);
         assert_eq!(args.max_requests, Some(200));
         assert_eq!(args.max_steps, Some(32));
         assert_eq!(args.timeout_ms, Some(1000));
@@ -184,11 +165,10 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_limits_and_removed_flags() {
+    fn rejects_invalid_limits() {
         for value in ["0", "-1", "1.5", "2147483648", "NaN", "2e2", " 1"] {
             assert!(Args::parse_from(["jev-code", "--max-turns", value]).is_err());
         }
-        assert!(Args::parse_from(["jev-code", "--max-proposals", "1"]).is_err());
     }
 
     #[test]

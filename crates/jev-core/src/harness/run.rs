@@ -1,3 +1,4 @@
+use std::fmt::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, PoisonError};
 use std::time::Instant;
@@ -8,6 +9,7 @@ use super::events::{self, Events};
 use super::{Conversation, Harness, JournalDirectory};
 use crate::decisions::Decisions;
 use crate::run_context::RunContext;
+use crate::timing;
 use crate::types::{
     EndData, EventBody, Limits, ResumeInfo, RunResult, RunStatus, StartData, ToolContext,
     ToolOutputData, ToolRecord, TurnEndData, TurnTiming,
@@ -38,7 +40,7 @@ pub(super) struct Run<'a> {
 
 impl<'a> Run<'a> {
     pub fn new(harness: &'a Harness, prompt: &str, external: Option<&Signal>) -> Result<Self> {
-        let started_at = events::timestamp();
+        let started_at = timing::utc_now_rfc3339();
         let events = Events::new(harness.options.on_event.clone())?;
         let timeout = Signal::timeout(harness.options.max_run_ms);
         let signal = Signal::any(&[&timeout, external.unwrap_or(&Signal::never())]);
@@ -220,15 +222,16 @@ impl<'a> Run<'a> {
         }
         if self.status != RunStatus::Completed && self.journal.is_some() && !self.resume_exhausted()
         {
-            self.summary.push_str(&format!(
+            let _ = write!(
+                self.summary,
                 "\nResume this run with jev-code --resume {}.",
                 self.events.id
-            ));
+            );
         }
         let result = RunResult {
             id: self.events.id.clone(),
             started_at: self.started_at.clone(),
-            ended_at: events::timestamp(),
+            ended_at: timing::utc_now_rfc3339(),
             duration_ms: self.events.elapsed_ms(),
             turn_timings: self.timings.clone(),
             status: self.status,

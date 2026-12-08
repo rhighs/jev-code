@@ -35,7 +35,10 @@ impl Run<'_> {
             self.completion_rejections = 0;
             self.input(instruction).await?;
         }
-        let inventory = workspace::list_workspace(&self.context.workspace, 2000)?;
+        let root = self.context.workspace.clone();
+        let inventory = tokio::task::spawn_blocking(move || workspace::list_workspace(&root, 2000))
+            .await
+            .map_err(|error| Error::failed(error.to_string()))??;
         let (conversation, observations) = {
             let session = self
                 .harness
@@ -189,7 +192,7 @@ impl Run<'_> {
             .registry
             .get(&action)
             .cloned()
-            .ok_or_else(|| Error::decision(format!("Unavailable tool: {action}")))?;
+            .ok_or_else(|| Error::invalid(format!("Unavailable tool: {action}")))?;
         let args =
             match generation::generate_arguments(&self.decisions, &state, &tool.fields, &options)
                 .await

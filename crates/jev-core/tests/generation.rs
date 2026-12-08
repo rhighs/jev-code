@@ -7,10 +7,9 @@ use jev_core::ast_adapters::{AstAdapter, AstRegistry, ProjectAdapter};
 use jev_core::decision_context::MAX_DECISION_REQUEST_BYTES;
 use jev_core::decisions::{Decisions, State};
 use jev_core::generation::{
-    GenerateOptions, TextUpdate, fragments_from, generate_arguments, generate_text,
-    script_diagnostics, syntax_feedback,
+    GenerateOptions, TextUpdate, generate_arguments, generate_text, script_diagnostics,
+    syntax_feedback,
 };
-use jev_core::grid;
 use jev_core::lang::{core, javascript};
 use jev_core::run_context::RunContext;
 use jev_core::text_plan;
@@ -131,36 +130,6 @@ fn capture(mut options: GenerateOptions) -> (GenerateOptions, Arc<Mutex<Vec<Text
         Box::pin(async { Ok(()) })
     }));
     (options, updates)
-}
-
-#[test]
-fn fragments_keep_whitespace_and_are_bounded_by_utf16_units() {
-    assert!(fragments_from(&[]).is_empty());
-    let fragments = fragments_from(&[
-        "\t a\r\n".to_owned(),
-        "x".repeat(9000),
-        "\u{1f30d}".repeat(5000),
-    ]);
-    assert_eq!(fragments[0], "\t a\r\n");
-    assert_eq!(fragments[1].len(), 8000);
-    assert_eq!(fragments[2].encode_utf16().count(), 8000);
-    let alphabet = grid::character_alphabet(&["\u{1f30d}\u{e9}".to_owned()]);
-    assert_eq!(
-        alphabet
-            .iter()
-            .map(|symbol| &symbol.key)
-            .collect::<BTreeSet<_>>()
-            .len(),
-        alphabet.len()
-    );
-    assert!(
-        alphabet
-            .iter()
-            .all(|symbol| symbol.value.chars().count() == usize::from(symbol.key != "END"))
-    );
-    for value in ["\u{1f30d}", "\u{e9}", " ", "\n", "\t", "\r", ""] {
-        assert!(alphabet.iter().any(|symbol| symbol.value == value));
-    }
 }
 
 #[tokio::test]
@@ -949,7 +918,75 @@ fn public_generation_types_and_futures_are_send() {
 
 #[tokio::test]
 async fn dispatch_routes_and_validates_every_available_bundled_language() {
-    for dialect in jev_core::lang::index::bundled_dialects() {
+    let context = RunContext::new();
+    let python_provider = responder(|input, key, question| {
+        let generation = &input["generation"];
+        let slot = generation["slot"].as_str().unwrap_or(key);
+        let criteria = question["criteria"].as_object().unwrap();
+        match slot {
+            "unit_count" => "0".to_owned(),
+            "module_body" => {
+                let source = generation["partialSource"].as_str().unwrap_or_default();
+                if source.contains("print(") && !source.contains("...") {
+                    "finish"
+                } else {
+                    "expr"
+                }
+                .to_owned()
+            }
+            "expression" => "call".to_owned(),
+            "callee" => criteria
+                .iter()
+                .find(|(_, value)| value.as_str() == Some("print"))
+                .unwrap()
+                .0
+                .clone(),
+            "argument_count" => "1".to_owned(),
+            "argument_0" => "string".to_owned(),
+            "string" => criteria
+                .iter()
+                .find(|(_, value)| value.as_str() == Some("\"Hello, world!\""))
+                .unwrap()
+                .0
+                .clone(),
+            slot => panic!("Unexpected Python slot {slot}"),
+        }
+    });
+    let (python_options, python_updates) = capture(GenerateOptions {
+        context: Some(context.clone()),
+        ..options()
+    });
+    let python_input = state(
+        json!({"task":{"prompt":"Create a simple Python hello world."}, "argumentsSoFar":{"path":"main.py"}}),
+    );
+    let python_source = generate_text(
+        &Decisions::new(
+            python_provider,
+            400,
+            &Signal::never(),
+            4,
+            context.clone(),
+            None,
+        ),
+        &python_input,
+        "content",
+        "Python source.",
+        &python_options,
+    )
+    .await
+    .unwrap();
+    assert_eq!(python_source, "print('Hello, world!')\n");
+    assert_eq!(
+        python_updates
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|update| update.done)
+            .count(),
+        1
+    );
+    context.dispose();
+    for dialect in jev_core::lang::bundled_dialects() {
         let tool = match dialect.id {
             "c" => Some(("cc", "--version")),
             "rust" => Some(("rustc", "--version")),

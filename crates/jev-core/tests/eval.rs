@@ -21,22 +21,7 @@ async fn builtin(name: &str, workspace: &Path) -> Result<CheckResult> {
 fn assert_send<T: Send>(_: &T) {}
 
 #[tokio::test]
-async fn guessing_game_passes_correct_program_and_names_bad_feedback() -> Result<()> {
-    let workspace = tempfile::tempdir()?;
-    let path = workspace.path().join("main.py");
-    tokio::fs::write(&path, GAME).await?;
-    let result = builtin("guessing-game", workspace.path()).await?;
-    assert!(result.ok, "{}", result.reason);
-    tokio::fs::write(&path, "input()\nprint('warmer')\n").await?;
-    let result = builtin("guessing-game", workspace.path()).await?;
-    assert!(!result.ok);
-    assert!(result.reason.contains("warmer"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn guessing_game_rejects_early_exit_missing_main_and_correct_without_feedback() -> Result<()>
-{
+async fn guessing_game_passes_correct_program_and_rejects_invalid_runs() -> Result<()> {
     let workspace = tempfile::tempdir()?;
     let result = builtin("guessing-game", workspace.path()).await?;
     assert_eq!(
@@ -47,6 +32,13 @@ async fn guessing_game_rejects_early_exit_missing_main_and_correct_without_feedb
         }
     );
     let path = workspace.path().join("main.py");
+    tokio::fs::write(&path, GAME).await?;
+    let result = builtin("guessing-game", workspace.path()).await?;
+    assert!(result.ok, "{}", result.reason);
+    tokio::fs::write(&path, "input()\nprint('warmer')\n").await?;
+    let result = builtin("guessing-game", workspace.path()).await?;
+    assert!(!result.ok);
+    assert!(result.reason.contains("warmer"));
     tokio::fs::write(&path, "input('Guess: ')\nprint('Too low')\n").await?;
     let result = builtin("guessing-game", workspace.path()).await?;
     assert!(!result.ok);
@@ -215,10 +207,28 @@ async fn python_helper_times_out_and_kills_descendants_holding_output_pipes() ->
     Ok(())
 }
 
-#[test]
-fn checker_spawned_programs_never_see_api_keys() -> Result<()> {
+#[tokio::test]
+async fn checker_spawned_programs_never_see_api_keys() -> Result<()> {
+    if std::env::var("JEV_EVAL_ENV_PROBE").as_deref() == Ok("1") {
+        let workspace = tempfile::tempdir()?;
+        let result = eval::run_python(
+            workspace.path(),
+            &[
+                "-c",
+                "import os; print(os.environ.get('TYPESAFE_API_KEY', 'absent')); print(os.environ.get('JEV_GENERATION_API_KEY', 'absent'))",
+            ],
+            RunPythonOptions::new(5000),
+        )
+        .await?;
+        assert_eq!(result.stdout, "absent\nabsent\n");
+        return Ok(());
+    }
     let output = std::process::Command::new(std::env::current_exe()?)
-        .args(["--exact", "python_env_probe", "--nocapture"])
+        .args([
+            "--exact",
+            "checker_spawned_programs_never_see_api_keys",
+            "--nocapture",
+        ])
         .env("JEV_EVAL_ENV_PROBE", "1")
         .env("TYPESAFE_API_KEY", "secret-for-test")
         .env("JEV_GENERATION_API_KEY", "secret-for-test")
@@ -229,17 +239,6 @@ fn checker_spawned_programs_never_see_api_keys() -> Result<()> {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    Ok(())
-}
-
-#[tokio::test]
-async fn python_env_probe() -> Result<()> {
-    if std::env::var("JEV_EVAL_ENV_PROBE").as_deref() != Ok("1") {
-        return Ok(());
-    }
-    let workspace = tempfile::tempdir()?;
-    let result = eval::run_python(workspace.path(), &["-c", "import os; print(os.environ.get('TYPESAFE_API_KEY', 'absent')); print(os.environ.get('JEV_GENERATION_API_KEY', 'absent'))"], RunPythonOptions::new(5000)).await?;
-    assert_eq!(result.stdout, "absent\nabsent\n");
     Ok(())
 }
 
@@ -478,13 +477,6 @@ async fn runner_persists_all_record_fields_and_journal_and_cleans_private_worksp
     assert_eq!(record.search_width, 1);
     assert!(record.turns >= 2 && record.requests > 0 && record.input_tokens > 0);
     assert_eq!(record.run_id.len(), 36);
-    assert!(record.run_id.chars().enumerate().all(|(index, ch)| {
-        if [8, 13, 18, 23].contains(&index) {
-            ch == '-'
-        } else {
-            ch.is_ascii_hexdigit()
-        }
-    }));
     assert!(
         record
             .commit

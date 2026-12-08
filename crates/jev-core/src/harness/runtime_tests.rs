@@ -122,7 +122,7 @@ async fn verifier_errors_become_failed_verifications() {
         result.records[0]
             .result
             .output
-            .contains("verifier threw: verifier offline")
+            .contains("verifier failed: verifier offline")
     );
 }
 
@@ -206,7 +206,7 @@ async fn failed_completion_stops_after_three_rejections_without_progress() {
 }
 
 #[tokio::test]
-async fn completion_threshold_uses_probability_instead_of_choice() {
+async fn completion_threshold_uses_probability_and_rejects_below_threshold() {
     let root = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::responder(Box::new(|state, questions| {
         let answer = if state["completionCheck"] == true {
@@ -226,6 +226,46 @@ async fn completion_threshold_uses_probability_instead_of_choice() {
         .unwrap();
     assert_eq!(result.status, RunStatus::Completed, "{}", result.summary);
     assert_eq!(result.requests, 2);
+
+    let rejecting = ScriptedProvider::responder(Box::new(|state, questions| {
+        let key = questions.as_object().unwrap().keys().next().unwrap();
+        let answer = if state["completionCheck"] == true {
+            noul_answer(0.5)
+        } else {
+            choose(
+                if state["task"]["turn"].as_u64().unwrap() % 2 == 1 {
+                    "finish"
+                } else {
+                    "probe"
+                },
+                &questions[key],
+            )
+        };
+        Ok(response(json!({key: answer})))
+    }));
+    let mut config = options(root.path(), rejecting, vec![shell_probe()]);
+    config.completion_threshold = Some(0.8);
+    let result = Harness::new(config)
+        .unwrap()
+        .run("Inspect.", None)
+        .await
+        .unwrap();
+    assert_eq!(result.status, RunStatus::Limited);
+    assert!(
+        result
+            .records
+            .iter()
+            .filter(|record| record.tool == "finish")
+            .all(|record| record.result.output.contains("probability 0.5"))
+    );
+    assert_eq!(
+        result
+            .records
+            .iter()
+            .filter(|record| record.tool == "finish")
+            .count(),
+        3
+    );
 }
 
 #[tokio::test]

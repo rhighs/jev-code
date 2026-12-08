@@ -1,3 +1,4 @@
+use std::fmt;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -23,6 +24,23 @@ pub struct Signal {
 
 pub struct AbortController {
     node: Arc<Node>,
+}
+
+impl fmt::Debug for Signal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Signal")
+            .field("aborted", &self.aborted())
+            .field("nodes", &self.nodes.len())
+            .finish()
+    }
+}
+
+impl fmt::Debug for AbortController {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AbortController")
+            .field("aborted", &self.aborted())
+            .finish()
+    }
 }
 
 impl Default for AbortController {
@@ -105,14 +123,6 @@ impl Signal {
                 .filter(|(at, _)| Instant::now() >= *at && !node.token.is_cancelled())
                 .map(|(_, ms)| ms)
         })
-    }
-
-    #[must_use]
-    pub fn deadline(&self) -> Option<Instant> {
-        self.nodes
-            .iter()
-            .filter_map(|node| node.deadline.map(|(at, _)| at))
-            .min()
     }
 
     #[must_use]

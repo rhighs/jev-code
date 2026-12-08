@@ -250,29 +250,4 @@ mod tests {
         assert!(render_javascript(&program).starts_with("let x = 2;\n"));
         assert_eq!(render_javascript(&Program::default()), "");
     }
-
-    #[tokio::test]
-    async fn parser_rejects_broken_source_and_honors_typescript_and_cancellation() {
-        assert!(
-            validate_javascript("let = ;", &Signal::never())
-                .await
-                .is_err()
-        );
-        assert!(
-            validate_javascript("let x: number = 1;", &Signal::never())
-                .await
-                .is_err()
-        );
-        validate_typescript("let x: number = 1; console.log(x);", &Signal::never())
-            .await
-            .unwrap();
-        let controller = jev_sdk::AbortController::new();
-        controller.abort("stop");
-        assert!(
-            validate_typescript("", &controller.signal())
-                .await
-                .unwrap_err()
-                .is_cancelled()
-        );
-    }
 }

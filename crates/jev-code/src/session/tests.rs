@@ -49,19 +49,9 @@ fn completing() -> Arc<ScriptedProvider> {
 }
 
 async fn drain(session: &mut Session) -> Result<()> {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while session.active.is_some() {
-            let message = session
-                .messages
-                .recv()
-                .await
-                .ok_or_else(|| Error::failed("No session message."))?;
-            session.message(message);
-        }
-        Ok::<_, Error>(())
-    })
-    .await
-    .map_err(|error| Error::failed(error.to_string()))?
+    tokio::time::timeout(Duration::from_secs(5), session.wait_active())
+        .await
+        .map_err(|error| Error::failed(error.to_string()))
 }
 
 fn notes(receiver: &ui_channel::Receiver<Update>) -> String {
@@ -149,11 +139,24 @@ async fn paste_followups_history_and_clear() -> Result<()> {
     );
     session.submit("/history".to_owned()).await;
     assert!(notes(&receiver).contains("first line second line"));
+    assert!(session.transcript.requests > 0);
     session.allowed.insert("bash".to_owned());
     session.submit("/clear".to_owned()).await;
     assert!(session.history.is_empty());
     assert!(session.allowed.is_empty());
     assert!(session.last_run.is_none());
+    assert_eq!(session.transcript, Transcript::new());
+    let updates: Vec<Update> = receiver.try_iter().collect();
+    assert_eq!(
+        updates,
+        [
+            Update::Clear,
+            Update::Note(
+                "Fresh conversation. Files and journals kept.".to_owned(),
+                Tone::Plain
+            ),
+        ]
+    );
     Ok(())
 }
 
@@ -308,5 +311,30 @@ async fn queued_updates_cancel_and_exit_wait_for_run_to_stop() -> Result<()> {
     assert!(session.active.is_some());
     drain(&mut session).await?;
     assert_eq!(session.closing, Some(0));
+    Ok(())
+}
+
+struct Panicking;
+
+impl DecisionProvider for Panicking {
+    fn decide<'a>(
+        &'a self,
+        _: &'a Value,
+        _: &'a Value,
+        _: &'a Signal,
+    ) -> BoxFuture<'a, std::result::Result<Value, ApiError>> {
+        Box::pin(async move { panic!("boom") })
+    }
+}
+
+#[tokio::test]
+async fn task_panic_finishes_active_run_without_hanging() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut session, receiver) = make_session(root.path(), Arc::new(Panicking))?;
+    session.submit("task".to_owned()).await;
+    drain(&mut session).await?;
+    assert!(session.active.is_none());
+    assert_eq!(session.history[0].status, "error");
+    assert!(notes(&receiver).contains("Run task failed"));
     Ok(())
 }

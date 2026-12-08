@@ -1,8 +1,10 @@
+use std::fmt::Write;
+
 use indexmap::IndexSet;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::types::{RunStatus, ToolRecord};
+use crate::types::{RunStatus, ToolRecord, text_of};
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct RunSummary {
@@ -14,9 +16,8 @@ pub struct RunSummary {
 
 fn text(value: Option<&Value>) -> String {
     match value {
-        Some(Value::String(text)) => text.clone(),
-        Some(value) => value.to_string(),
-        None => "undefined".to_owned(),
+        None | Some(Value::Null) => String::new(),
+        Some(value) => text_of(value),
     }
 }
 
@@ -68,10 +69,11 @@ pub fn completion_summary(records: &[ToolRecord]) -> String {
     }
     let mut summary = values[..values.len().min(12)].join("\n");
     if values.len() > 12 {
-        summary.push_str(&format!(
+        let _ = write!(
+            summary,
             "\n{} additional outcomes are in the run log.",
             values.len() - 12
-        ));
+        );
     }
     summary
 }

@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -16,6 +17,15 @@ pub struct ScriptedProvider {
     fallback: Option<Responder>,
     calls: AtomicUsize,
     requests: Mutex<Vec<(Value, Value)>>,
+}
+
+impl fmt::Debug for ScriptedProvider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ScriptedProvider")
+            .field("calls", &self.calls.load(Ordering::SeqCst))
+            .field("has_fallback", &self.fallback.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 impl ScriptedProvider {
@@ -137,27 +147,4 @@ pub fn criteria(entries: &[(&str, &str)]) -> Criteria {
         .iter()
         .map(|(key, text)| ((*key).to_owned(), (*text).to_owned()))
         .collect()
-}
-
-#[must_use]
-pub fn first_choice(questions: &Value) -> Value {
-    let Some(map) = questions.as_object() else {
-        return response(json!({}));
-    };
-    let answers: Map<String, Value> = map
-        .iter()
-        .map(|(key, question)| {
-            let labels: Vec<String> = question
-                .get("criteria")
-                .and_then(Value::as_object)
-                .map(|criteria| criteria.keys().cloned().collect())
-                .unwrap_or_default();
-            let share = 1.0 / f64::from(u32::try_from(labels.len().max(1)).unwrap_or(1));
-            let distribution: Vec<(&str, f64)> =
-                labels.iter().map(|label| (label.as_str(), share)).collect();
-            let choice = labels.first().cloned().unwrap_or_default();
-            (key.clone(), choice_answer(&choice, &distribution))
-        })
-        .collect();
-    response(Value::Object(answers))
 }

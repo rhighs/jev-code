@@ -116,8 +116,6 @@ pub enum Expr {
     },
 }
 
-pub const PENDING_EXPR: Expr = Expr::Hole;
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Stmt {
@@ -286,10 +284,6 @@ pub struct Dialect {
     pub typed: bool,
     pub render: fn(&Program) -> String,
     pub validate: Validator,
-}
-
-pub fn is_pending(id: &str) -> bool {
-    id == PENDING
 }
 
 pub fn type_of(expr: &Expr, symbols: &IndexMap<String, Symbol>) -> ValueType {
@@ -1601,6 +1595,5 @@ mod tests {
             "(1 + (-2)) * __jev_pending__"
         );
         assert_eq!(escape_double_quoted("a\n\"b"), "\"a\\n\\\"b\"");
-        assert!(is_pending(PENDING));
     }
 }

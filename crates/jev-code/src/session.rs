@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc as ui_channel;
@@ -76,6 +77,7 @@ struct Active {
     controller: AbortController,
     kind: Kind,
     started: Instant,
+    task: tokio::task::JoinHandle<Result<Outcome>>,
 }
 
 struct Pending {
@@ -89,15 +91,16 @@ enum Outcome {
     Shell(RunStatus),
 }
 
+struct PermissionRequest {
+    tool: Tool,
+    args: ToolArgs,
+    signal: Signal,
+    answer: oneshot::Sender<bool>,
+}
+
 enum Message {
     Event(Box<HarnessEvent>),
-    Permission {
-        tool: Tool,
-        args: ToolArgs,
-        signal: Signal,
-        answer: oneshot::Sender<bool>,
-    },
-    Finished(Result<Outcome>),
+    Permission(Box<PermissionRequest>),
 }
 
 struct Session {
@@ -152,12 +155,12 @@ impl Session {
             Box::pin(async move {
                 let (answer, response) = oneshot::channel();
                 permissions
-                    .send(Message::Permission {
+                    .send(Message::Permission(Box::new(PermissionRequest {
                         tool,
                         args,
                         signal: signal.clone(),
                         answer,
-                    })
+                    })))
                     .map_err(|_| Error::failed("Session closed."))?;
                 tokio::select! {
                     _ = signal.cancelled() => Ok(false),
@@ -221,10 +224,15 @@ impl Session {
     fn permissions(&self) -> String {
         let mut text = format!("Permissions: {}", self.mode());
         if !self.allowed.is_empty() {
-            text.push_str(&format!(
+            let _ = write!(
+                text,
                 " - always: {}",
-                self.allowed.iter().cloned().collect::<Vec<_>>().join(", ")
-            ));
+                self.allowed
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
         }
         text
     }
@@ -349,18 +357,12 @@ impl Session {
         }
         let controller = AbortController::new();
         let signal = controller.signal();
-        self.active = Some(Active {
-            controller,
-            kind,
-            started: Instant::now(),
-        });
         let files = std::mem::take(&mut self.transcript.files);
         self.transcript = Transcript {
             files,
             ..Transcript::default()
         };
         self.send(Update::StartRun);
-        self.refresh();
 
         let harness = Arc::clone(&self.harness);
         let sender = self.sender.clone();
@@ -370,19 +372,45 @@ impl Session {
                 command: prompt.clone(),
             });
         }
-        tokio::spawn(async move {
-            let result = if kind == Kind::Agent {
+        let task = tokio::spawn(async move {
+            if kind == Kind::Agent {
                 harness
                     .run(&prompt, Some(&signal))
                     .await
                     .map(|result| Outcome::Agent(Box::new(result)))
             } else {
-                run_shell(prompt, workspace, harness, &signal, sender.clone())
+                run_shell(prompt, workspace, harness, &signal, sender)
                     .await
                     .map(Outcome::Shell)
-            };
-            let _ = sender.send(Message::Finished(result));
+            }
         });
+        self.active = Some(Active {
+            controller,
+            kind,
+            started: Instant::now(),
+            task,
+        });
+        self.refresh();
+    }
+
+    fn task_done(&mut self, joined: std::result::Result<Result<Outcome>, tokio::task::JoinError>) {
+        while let Ok(message) = self.messages.try_recv() {
+            self.message(message);
+        }
+        let result = match joined {
+            Ok(result) => result,
+            Err(error) => Err(Error::failed(format!("Run task failed: {error}"))),
+        };
+        self.finish(result);
+    }
+
+    async fn wait_active(&mut self) {
+        while self.active.is_some() {
+            tokio::select! {
+                Some(message) = self.messages.recv() => self.message(message),
+                joined = join_active(&mut self.active) => self.task_done(joined),
+            }
+        }
     }
 
     fn finish(&mut self, result: Result<Outcome>) {
@@ -405,12 +433,12 @@ impl Session {
                 } else {
                     RunStatus::Error
                 };
-                self.note(format!("{}: {error}", status_text(status)), Tone::Warning);
+                self.note(format!("{}: {error}", status.as_str()), Tone::Warning);
                 (status, duration_ms)
             }
         };
         if let Some(entry) = self.history.back_mut() {
-            entry.status = status_text(status).to_owned();
+            entry.status = status.as_str().to_owned();
             entry.duration_ms = Some(duration_ms);
         }
         self.refresh();
@@ -419,13 +447,9 @@ impl Session {
     fn message(&mut self, message: Message) {
         match message {
             Message::Event(event) => self.event(*event),
-            Message::Permission {
-                tool,
-                args,
-                signal,
-                answer,
-            } => self.permission(tool, args, signal, answer),
-            Message::Finished(result) => self.finish(result),
+            Message::Permission(request) => {
+                self.permission(request.tool, request.args, request.signal, request.answer)
+            }
         }
     }
 
@@ -537,12 +561,13 @@ impl Session {
             self.transcript.requests
         );
         if let Some(last) = &self.last_run {
-            text.push_str(&format!(
+            let _ = write!(
+                text,
                 "\nLast run: {} - {} - {}",
-                status_text(last.status),
+                last.status.as_str(),
                 timing::format_duration(last.duration_ms),
                 last.id
-            ));
+            );
         }
         text
     }
@@ -619,6 +644,8 @@ impl Session {
                     self.plan.clear();
                     self.last_run = None;
                     self.allowed.clear();
+                    self.transcript = Transcript::new();
+                    self.send(Update::Clear);
                     self.note("Fresh conversation. Files and journals kept.", Tone::Plain);
                 }
                 Err(error) => self.note(format!("Error: {error}"), Tone::Warning),
@@ -695,13 +722,12 @@ fn millis(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-fn status_text(status: RunStatus) -> &'static str {
-    match status {
-        RunStatus::Completed => "completed",
-        RunStatus::Limited => "limited",
-        RunStatus::Blocked => "blocked",
-        RunStatus::Cancelled => "cancelled",
-        RunStatus::Error => "error",
+async fn join_active(
+    active: &mut Option<Active>,
+) -> std::result::Result<Result<Outcome>, tokio::task::JoinError> {
+    match active {
+        Some(active) => (&mut active.task).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -709,7 +735,7 @@ fn host_event(body: EventBody, started: Instant) -> HarnessEvent {
     HarnessEvent {
         body,
         run_id: "host".to_owned(),
-        timestamp: time::OffsetDateTime::now_utc().to_string(),
+        timestamp: timing::utc_now_rfc3339(),
         elapsed_ms: millis(started),
         turn: 0,
     }
@@ -799,15 +825,12 @@ pub async fn run(
         tokio::select! {
             result = &mut ui => {
                 session.close(0);
-                while session.active.is_some() {
-                    if let Some(message) = session.messages.recv().await {
-                        session.message(message);
-                    }
-                }
+                session.wait_active().await;
                 result.map_err(|error| Error::failed(error.to_string()))??;
                 return Ok(session.closing.unwrap_or(0));
             }
             Some(message) = session.messages.recv() => session.message(message),
+            joined = join_active(&mut session.active) => session.task_done(joined),
             _ = poll.tick() => {
                 while let Ok(command) = input.try_recv() {
                     match command {

@@ -1,12 +1,8 @@
 use crate::diff::{self, DiffKind};
 use crate::terminal_style::{self, display_text, fit_line, paint};
 use crate::timing::format_duration;
-use crate::transcript::{
-    self, Body, Decision, Item, Live, OUTPUT_LINES, Summary, ToolItem, ToolStatus, Transcript,
-};
+use crate::transcript::{self, Body, Decision, Item, Live, Summary, ToolItem, ToolStatus};
 use crate::types::RunStatus;
-
-const LIVE_LINES: usize = 8;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RenderOpts {
@@ -311,65 +307,6 @@ pub fn render_summary(summary: &Summary, opts: RenderOpts) -> Vec<String> {
         );
     }
     out.push(dim(&fit(&budget, opts, 0), opts));
-    out
-}
-
-pub fn render_live(
-    live: &Live,
-    state: &Transcript,
-    opts: RenderOpts,
-    max: Option<usize>,
-) -> Vec<String> {
-    let strip = format!("  {}", fit(&state.strip(), opts, 2));
-    if live.card.status == ToolStatus::Awaiting {
-        let mut out = render_item(
-            &Item::Tool(live.card.clone()),
-            RenderOpts {
-                width: None,
-                ..opts
-            },
-        );
-        out.push(strip);
-        return out;
-    }
-    let max = max.unwrap_or(LIVE_LINES);
-    if max == 0 {
-        return vec![strip];
-    }
-    let mut out = vec![header(
-        &live.card,
-        opts,
-        live.path.as_deref().unwrap_or(&live.card.target),
-    )];
-    if live.card.status == ToolStatus::Running {
-        let all: Vec<&str> = if live.output.is_empty() {
-            Vec::new()
-        } else {
-            live.output
-                .strip_suffix('\n')
-                .unwrap_or(&live.output)
-                .split('\n')
-                .collect()
-        };
-        out.extend(
-            all.iter()
-                .skip(all.len().saturating_sub(max.min(OUTPUT_LINES)))
-                .map(|line| bar(&fit(line, opts, 4), opts)),
-        );
-    } else {
-        let source = live.source.as_deref().unwrap_or_default();
-        let all: Vec<&str> = source
-            .strip_suffix('\n')
-            .unwrap_or(source)
-            .split('\n')
-            .collect();
-        let start = all.len().saturating_sub(max);
-        out.extend(numbered(&all[start..], start + 1, opts));
-        if let Some(search) = live.search.as_ref().filter(|text| !text.is_empty()) {
-            out.push(format!("  {}", fit(&format!("search · {search}"), opts, 2)));
-        }
-    }
-    out.push(strip);
     out
 }
 

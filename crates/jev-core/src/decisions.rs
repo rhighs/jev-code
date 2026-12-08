@@ -69,9 +69,23 @@ pub struct ScoreResult {
     pub probabilities: Vec<f64>,
 }
 
+struct ByteCounter(usize);
+
+impl std::io::Write for ByteCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 #[must_use]
 pub fn json_bytes(value: &Value) -> usize {
-    serde_json::to_string(value).map_or(usize::MAX, |text| text.len())
+    let mut counter = ByteCounter(0);
+    serde_json::to_writer(&mut counter, value).map_or(usize::MAX, |()| counter.0)
 }
 
 fn choice_question(instruction: &str, criteria: &Criteria) -> Value {
@@ -612,7 +626,7 @@ impl Decisions {
                         hook(key.clone(), detail).await?;
                     }
                     let answer = self.ask_wave_question(state, &key, &spec, request, context).await.map_err(|fallback| {
-                        Error::decision(format!(
+                        Error::invalid(format!(
                             "Wave question {key} was skipped after a provider rejection and its single-question fallback failed: {}",
                             fallback.message()
                         ))
@@ -624,7 +638,7 @@ impl Decisions {
             };
             for (key, spec) in &part {
                 let Some(cell) = result.value.get(key) else {
-                    return Err(Error::decision(format!(
+                    return Err(Error::invalid(format!(
                         "The wave did not answer question {key}."
                     )));
                 };

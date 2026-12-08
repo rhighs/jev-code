@@ -3,15 +3,18 @@ use indexmap::IndexMap;
 use crate::decisions::{ChoiceDecision, Criteria, DecisionSession, JsonObject};
 use crate::error::{Error, Result};
 
+#[derive(Debug)]
 pub struct Route<V> {
     pub description: String,
     pub value: V,
 }
 
+#[derive(Debug)]
 pub struct Router<V> {
     routes: IndexMap<String, Route<V>>,
 }
 
+#[derive(Debug)]
 pub struct RouteSelection<'a, V> {
     pub key: String,
     pub value: &'a V,

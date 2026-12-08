@@ -1,3 +1,4 @@
+use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -101,6 +102,7 @@ pub enum DecisionResult {
 }
 
 impl DecisionResult {
+    #[cfg(test)]
     #[must_use]
     pub fn kind(&self) -> &'static str {
         match self {
@@ -122,17 +124,6 @@ impl DecisionResult {
             Self::Wave(result) => &result.model,
         }
     }
-
-    #[must_use]
-    pub fn usage(&self) -> TokenUsage {
-        match self {
-            Self::Choice(result) => result.usage,
-            Self::Probability(result) => result.usage,
-            Self::Score(result) => result.usage,
-            Self::ManyChoice(result) => result.usage,
-            Self::Wave(result) => result.usage,
-        }
-    }
 }
 
 pub type Observer = Arc<dyn Fn(DecisionResult) -> BoxFuture<'static, Result<()>> + Send + Sync>;
@@ -150,6 +141,26 @@ pub struct DecisionSession {
     resources: RunResources,
     on_decision: Option<Observer>,
     event_timeout_ms: u64,
+}
+
+impl fmt::Debug for SessionOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionOptions")
+            .field("resources", &self.resources)
+            .field("on_decision", &self.on_decision.as_ref().map(|_| "<fn>"))
+            .field("event_timeout_ms", &self.event_timeout_ms)
+            .finish()
+    }
+}
+
+impl fmt::Debug for DecisionSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DecisionSession")
+            .field("resources", &self.resources)
+            .field("on_decision", &self.on_decision.as_ref().map(|_| "<fn>"))
+            .field("event_timeout_ms", &self.event_timeout_ms)
+            .finish_non_exhaustive()
+    }
 }
 
 fn invalid(message: impl Into<String>) -> Error {
@@ -307,15 +318,6 @@ fn check_choice_count(count: usize) -> Result<()> {
         return Err(Error::failed("Choice requires 2-255 candidates."));
     }
     Ok(())
-}
-
-fn non_finite(value: &Value) -> bool {
-    match value {
-        Value::Number(number) => number.as_f64().is_none_or(|float| !float.is_finite()),
-        Value::Array(items) => items.iter().any(non_finite),
-        Value::Object(map) => map.values().any(non_finite),
-        _ => false,
-    }
 }
 
 struct Response {
@@ -557,7 +559,7 @@ impl DecisionSession {
         criteria: &Criteria,
     ) -> Result<ManyChoiceDecision> {
         if instructions.is_empty() {
-            return Err(Error::failed("chooseMany requires at least one question."));
+            return Err(Error::failed("choose_many requires at least one question."));
         }
         check_choice_count(criteria.len())?;
         let criteria_json = criteria_value(criteria);
@@ -619,7 +621,7 @@ impl DecisionSession {
         questions: &IndexMap<String, WaveQuestion>,
     ) -> Result<WaveDecision> {
         if questions.is_empty() {
-            return Err(Error::failed("chooseWave requires at least one question."));
+            return Err(Error::failed("choose_wave requires at least one question."));
         }
         for question in questions.values() {
             check_choice_count(question.criteria.len())?;
@@ -683,11 +685,6 @@ impl DecisionSession {
 
     async fn ask(&self, state: &JsonObject, questions: JsonObject) -> Result<Response> {
         let input = Value::Object(state.clone());
-        if non_finite(&input) {
-            return Err(Error::failed(
-                "Decision state must contain only JSON-compatible values.",
-            ));
-        }
         let questions = Value::Object(questions);
         let provider = Arc::clone(&self.provider);
         let resources = &self.resources;
@@ -951,15 +948,15 @@ mod tests {
             ScriptedProvider::repeating(response(json!({ "verdict": noul_answer(0.5) })));
         let sink = Arc::clone(&seen);
         let observed = session(&provider).observe(Arc::new(move |result: DecisionResult| {
-            if let Ok(mut seen) = sink.lock() {
-                seen.push(result.kind());
-            }
+            sink.lock()
+                .expect("lock seen decisions")
+                .push(result.kind());
             Box::pin(async { Ok(()) })
         }));
         observed.probability(&JsonObject::new(), "q").await.unwrap();
         assert_eq!(
-            seen.lock().map(|seen| seen.clone()).unwrap_or_default(),
-            vec!["probability"]
+            seen.lock().expect("lock seen decisions").as_slice(),
+            ["probability"]
         );
         let slow = DecisionSession::new(
             provider as Arc<dyn DecisionProvider>,

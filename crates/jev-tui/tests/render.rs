@@ -1,26 +1,22 @@
+use jev_core::transcript::{SessionEvent, Tone, Transcript};
 use jev_core::types::HarnessEvent;
 use jev_tui::render::{Ctx, item, live};
 use jev_tui::theme::{ColorTier, GlyphTier, Theme};
-use jev_tui::transcript::{SessionEvent, Transcript};
 use ratatui::backend::TestBackend;
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use ratatui::{Terminal, buffer::Buffer};
-use serde_json::{Value, json};
+use serde_json::json;
 
 fn mono() -> Theme {
     Theme::new(ColorTier::Mono, GlyphTier::Blocks)
 }
 
-fn events() -> Vec<HarnessEvent> {
+fn events() -> Result<Vec<HarnessEvent>, String> {
     include_str!("../../jev-core/tests/fixtures/events-baseline.jsonl")
         .lines()
         .map(|line| serde_json::from_str(line).map_err(|error| format!("{error}: {line}")))
-        .collect::<Result<_, _>>()
-        .unwrap_or_else(|error| {
-            assert!(error.is_empty(), "{error}");
-            Vec::new()
-        })
+        .collect()
 }
 
 fn draw(lines: Vec<Line<'static>>, width: u16) -> Vec<String> {
@@ -48,11 +44,11 @@ fn rows(buffer: &Buffer) -> Vec<String> {
 }
 
 #[test]
-fn app_trace_shows_only_the_requested_decisions() {
+fn app_trace_shows_only_the_requested_decisions() -> Result<(), String> {
     use jev_tui::app::{App, Update};
 
     let mut app = App::new(mono());
-    for event in events() {
+    for event in events()? {
         app.update(Update::Harness(Box::new(event)));
     }
     let _ = app.printable(100);
@@ -60,16 +56,16 @@ fn app_trace_shows_only_the_requested_decisions() {
     let text = draw(app.printable(100), 100).join("\n");
     assert!(text.contains("trace · 2 decisions"), "{text}");
     assert_eq!(text.matches("action →").count(), 2, "{text}");
+    Ok(())
 }
 
 #[test]
-fn app_new_run_resets_counts_and_keeps_earlier_scrollback() {
+fn app_new_run_resets_counts_and_keeps_earlier_scrollback() -> Result<(), String> {
     use jev_tui::app::{App, Update};
-    use jev_tui::transcript::Tone;
 
     let mut app = App::new(mono());
     app.update(Update::Note("Earlier note".to_owned(), Tone::Plain));
-    let events = events();
+    let events = events()?;
     for event in &events {
         app.update(Update::Harness(Box::new(event.clone())));
     }
@@ -96,12 +92,12 @@ fn app_new_run_resets_counts_and_keeps_earlier_scrollback() {
     );
     assert_eq!(text.matches("Follow-up task").count(), 1, "{text}");
     assert!(text.contains("[completed]"), "{text}");
+    Ok(())
 }
 
 #[test]
-fn replays_a_recorded_run_into_the_transcript() {
-    let events = events();
-    assert_eq!(events.len(), 59);
+fn replays_a_recorded_run_into_the_transcript() -> Result<(), String> {
+    let events = events()?;
     let mut transcript = Transcript::new();
     for event in &events {
         transcript.apply(event);
@@ -129,11 +125,12 @@ fn replays_a_recorded_run_into_the_transcript() {
             .is_some_and(|line| line.contains("run <run>")),
         "{text}"
     );
+    Ok(())
 }
 
 #[test]
-fn live_card_streams_source_and_decision_strip() {
-    let events = events();
+fn live_card_streams_source_and_decision_strip() -> Result<(), String> {
+    let events = events()?;
     let mut transcript = Transcript::new();
     let mut snapshot = None;
     for event in &events {
@@ -146,13 +143,8 @@ fn live_card_streams_source_and_decision_strip() {
             snapshot = Some(transcript.clone());
         }
     }
-    assert!(snapshot.is_some());
-    let Some(state) = snapshot else {
-        return;
-    };
-    let Some(current) = &state.live else {
-        return;
-    };
+    let state = snapshot.expect("expected live write_file snapshot");
+    let current = state.live.as_ref().expect("expected live state");
     let screen = draw(live(current, &state, Ctx::new(mono(), 60), 8, 0), 60);
     assert_eq!(screen[0], "◐ write_file hello.txt · running · 10 req");
     assert_eq!(screen[1], "  │   1  hello", "{screen:?}");
@@ -160,21 +152,21 @@ fn live_card_streams_source_and_decision_strip() {
         screen.last().is_some_and(|line| line.contains(" req")),
         "{screen:?}"
     );
+    Ok(())
 }
 
 #[test]
 fn approval_preview_shows_pending_write() {
     let mut transcript = Transcript::new();
-    let Value::Object(args) = json!({"path": "src/a.rs", "content": "fn a() {}\n"}) else {
-        return;
-    };
+    let args = json!({"path": "src/a.rs", "content": "fn a() {}\n"})
+        .as_object()
+        .cloned()
+        .expect("expected JSON object");
     transcript.apply_session(&SessionEvent::Permission {
         tool: "write_file".into(),
         args,
     });
-    let Some(current) = &transcript.live else {
-        return;
-    };
+    let current = transcript.live.as_ref().expect("expected live state");
     let screen = draw(live(current, &transcript, Ctx::new(mono(), 50), 8, 0), 50);
     assert_eq!(screen[0], "? write_file src/a.rs · needs approval · 0 req");
     assert_eq!(screen[1], "  │   1  fn a() {}");
@@ -182,12 +174,13 @@ fn approval_preview_shows_pending_write() {
 }
 
 #[test]
-fn ascii_tier_and_narrow_width_stay_inside_the_frame() {
+fn ascii_tier_and_narrow_width_stay_inside_the_frame() -> Result<(), String> {
     let theme = Theme::new(ColorTier::Ansi16, GlyphTier::Ascii);
     let mut transcript = Transcript::new();
-    for event in &events() {
+    for event in &events()? {
         transcript.apply(event);
     }
+    transcript.trace(2);
     let lines: Vec<Line<'static>> = transcript
         .items
         .iter()
@@ -197,6 +190,27 @@ fn ascii_tier_and_narrow_width_stay_inside_the_frame() {
     let screen = draw(lines, 24).join("\n");
     assert!(screen.contains("+ write_file"), "{screen}");
     assert!(!screen.contains('│'), "{screen}");
+    assert!(!screen.contains('·'), "{screen}");
+    assert!(!screen.contains('…'), "{screen}");
+    assert!(!screen.contains('→'), "{screen}");
+    let args = json!({"command": "cargo test"})
+        .as_object()
+        .cloned()
+        .expect("expected JSON object");
+    let mut pending = Transcript::new();
+    pending.apply_session(&SessionEvent::Permission {
+        tool: "bash".into(),
+        args,
+    });
+    let current = pending.live.as_ref().expect("expected live state");
+    let live_screen = draw(live(current, &pending, Ctx::new(theme, 60), 8, 0), 60).join("\n");
+    assert!(live_screen.contains("choosing..."), "{live_screen}");
+    assert!(!live_screen.contains('·'), "{live_screen}");
+    assert!(!live_screen.contains('…'), "{live_screen}");
+    let overlay = draw(jev_tui::approval::overlay(current, theme, 60, false), 60).join("\n");
+    assert!(overlay.contains("y allow - n deny - a always"), "{overlay}");
+    assert!(!overlay.contains('·'), "{overlay}");
+    Ok(())
 }
 
 #[test]
@@ -206,9 +220,10 @@ fn app_screen_shows_approval_overlay_above_the_composer() {
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     let mut app = App::new(mono());
-    let Value::Object(args) = json!({"command": "cargo test"}) else {
-        return;
-    };
+    let args = json!({"command": "cargo test"})
+        .as_object()
+        .cloned()
+        .expect("expected JSON object");
     app.update(Update::Session(SessionEvent::Permission {
         tool: "bash".into(),
         args,
@@ -239,11 +254,11 @@ fn app_screen_shows_approval_overlay_above_the_composer() {
 }
 
 #[test]
-fn app_prints_finished_items_once() {
+fn app_prints_finished_items_once() -> Result<(), String> {
     use jev_tui::app::{App, Update};
 
     let mut app = App::new(mono());
-    for event in events() {
+    for event in events()? {
         app.update(Update::Harness(Box::new(event)));
     }
     let first = app.printable(60);
@@ -251,4 +266,5 @@ fn app_prints_finished_items_once() {
     assert!(app.printable(60).is_empty());
     let idle = draw(app.screen(60).lines, 60);
     assert_eq!(idle, ["› describe a task, or /help"]);
+    Ok(())
 }

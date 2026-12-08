@@ -1,3 +1,4 @@
+use std::fmt;
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -45,7 +46,7 @@ impl RunLimits {
 
 pub const UNBOUNDED: u64 = 9_007_199_254_740_991;
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct RunResourceOptions {
     pub limits: Option<RunLimits>,
     pub concurrency: Option<usize>,
@@ -72,7 +73,6 @@ struct Shared {
     concurrency: usize,
     counters: Mutex<Counters>,
     provider_gate: Semaphore,
-    node_gate: Semaphore,
 }
 
 struct Scope {
@@ -99,6 +99,18 @@ pub struct RunResources {
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl fmt::Debug for RunResources {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RunResources")
+            .field("limits", &self.effective_limits())
+            .field("concurrency", &self.shared.concurrency)
+            .field("timeout_ms", &self.timeout_ms)
+            .field("signal", &self.signal)
+            .field("scopes", &self.scopes.len())
+            .finish()
+    }
 }
 
 impl Default for RunResources {
@@ -131,7 +143,6 @@ impl RunResources {
                     usage: TokenUsage::default(),
                 }),
                 provider_gate: Semaphore::new(concurrency),
-                node_gate: Semaphore::new(concurrency),
             }),
             signal: Signal::any(&signals),
             timeout_ms: options.timeout_ms.filter(|ms| *ms > 0),
@@ -192,9 +203,10 @@ impl RunResources {
     #[must_use]
     pub fn snapshot(&self) -> RunResourceSnapshot {
         let counters = lock(&self.shared.counters);
-        let inflight = self.shared.concurrency * 2
-            - self.shared.provider_gate.available_permits()
-            - self.shared.node_gate.available_permits();
+        let inflight = self
+            .shared
+            .concurrency
+            .saturating_sub(self.shared.provider_gate.available_permits());
         RunResourceSnapshot {
             used: counters.used,
             limits: self.effective_limits(),
@@ -228,7 +240,7 @@ impl RunResources {
     pub fn assert_available(&self, kind: ResourceKind, count: u64) -> Result<()> {
         let used = lock(&self.shared.counters).used.get(kind);
         let limit = self.shared.limits.get(kind);
-        if used + count > limit {
+        if used.saturating_add(count) > limit {
             return Err(Error::Exhausted {
                 message: format!("{} budget exhausted ({limit}).", kind.as_str()),
                 evidence: Evidence::Exhausted {
@@ -241,7 +253,7 @@ impl RunResources {
         for scope in &self.scopes {
             if let Some(limit) = scope.limit(kind) {
                 let used = lock(&scope.used).get(kind);
-                if used + count > limit {
+                if used.saturating_add(count) > limit {
                     return Err(Error::Exhausted {
                         message: format!("{} scoped budget exhausted ({limit}).", kind.as_str()),
                         evidence: Evidence::Exhausted {
@@ -258,10 +270,42 @@ impl RunResources {
 
     pub fn reserve(&self, kind: ResourceKind, count: u64) -> Result<()> {
         self.throw_if_aborted()?;
-        self.assert_available(kind, count)?;
-        *lock(&self.shared.counters).used.get_mut(kind) += count;
+        let mut counters = lock(&self.shared.counters);
+        let used = counters.used.get(kind);
+        let limit = self.shared.limits.get(kind);
+        if used.saturating_add(count) > limit {
+            return Err(Error::Exhausted {
+                message: format!("{} budget exhausted ({limit}).", kind.as_str()),
+                evidence: Evidence::Exhausted {
+                    resource: kind,
+                    limit,
+                    used,
+                },
+            });
+        }
+        let mut scope_guards = Vec::with_capacity(self.scopes.len());
         for scope in &self.scopes {
-            *lock(&scope.used).get_mut(kind) += count;
+            let guard = lock(&scope.used);
+            if let Some(limit) = scope.limit(kind) {
+                let used = guard.get(kind);
+                if used.saturating_add(count) > limit {
+                    return Err(Error::Exhausted {
+                        message: format!("{} scoped budget exhausted ({limit}).", kind.as_str()),
+                        evidence: Evidence::Exhausted {
+                            resource: kind,
+                            limit,
+                            used,
+                        },
+                    });
+                }
+            }
+            scope_guards.push(guard);
+        }
+        let shared_used = counters.used.get_mut(kind);
+        *shared_used = shared_used.saturating_add(count);
+        for mut guard in scope_guards {
+            let scope_used = guard.get_mut(kind);
+            *scope_used = scope_used.saturating_add(count);
         }
         Ok(())
     }
@@ -315,14 +359,6 @@ impl RunResources {
         Fut: Future<Output = Result<T>>,
     {
         self.with_gate(&self.shared.provider_gate, operation).await
-    }
-
-    pub async fn with_node_permit<T, F, Fut>(&self, operation: F) -> Result<T>
-    where
-        F: FnOnce(Signal) -> Fut,
-        Fut: Future<Output = Result<T>>,
-    {
-        self.with_gate(&self.shared.node_gate, operation).await
     }
 
     async fn with_gate<T, F, Fut>(&self, gate: &Semaphore, operation: F) -> Result<T>

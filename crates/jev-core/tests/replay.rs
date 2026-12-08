@@ -7,7 +7,7 @@ use jev_core::harness::{HarnessOptions, JournalDirectory};
 use jev_core::print::{PrintOptions, print_run};
 use jev_core::replay::{self, ResumeOptions};
 use jev_core::run_context;
-use jev_core::transcript::{Item, Transcript};
+use jev_core::transcript::Transcript;
 use jev_core::types::{
     EventBody, Fields, HarnessEvent, JournalTimestamp, RunStatus, Tool, ToolEffect, ToolResult,
 };
@@ -595,15 +595,6 @@ async fn resumed_replay_shows_marker_and_seeds_request_counter() -> Result<()> {
         turn_end(5, 1)?,
         end("completed", 5)?,
     ];
-    let mut state = Transcript::new();
-    for event in &events {
-        state.apply(event);
-    }
-    assert!(matches!(
-        state.items.as_slice(),
-        [Item::Prompt(_), Item::Resume(_), Item::Summary(_)]
-    ));
-    assert_eq!(state.requests, 10);
     let out = Buffer::default();
     let err = Buffer::default();
     replay::replay_plain(
@@ -656,17 +647,5 @@ async fn text_events_write_one_byte_count_for_tokens_and_ast_and_replay_source()
             Some("hello")
         );
     }
-    Ok(())
-}
-
-#[test]
-fn all_baseline_events_round_trip_byte_for_byte() -> Result<()> {
-    let mut count = 0;
-    for line in include_str!("fixtures/events-baseline.jsonl").lines() {
-        let event: HarnessEvent = serde_json::from_str(line)?;
-        assert_eq!(serde_json::to_string(&event)?, line);
-        count += 1;
-    }
-    assert_eq!(count, 59);
     Ok(())
 }

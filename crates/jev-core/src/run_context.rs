@@ -51,14 +51,6 @@ pub struct DecisionSeed {
     pub kind: Option<DecisionKind>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct DecisionSnapshot {
-    pub decision_id: u64,
-    pub chosen: String,
-    pub answer: Option<String>,
-    pub alternatives: Vec<DecisionAlternative>,
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LineSlot {
     pub slot: String,
@@ -107,7 +99,7 @@ pub struct GenerationTask {
     pub project: bool,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunStateSnapshot {
     units: HashMap<String, UnitCacheEntry>,
     kept: HashMap<String, u64>,
@@ -424,32 +416,6 @@ impl RunContext {
                 }
             }
             inner.paths.insert(next, ids);
-        }
-        Ok(())
-    }
-
-    pub fn snapshot_decisions(&self) -> Result<Vec<DecisionSnapshot>> {
-        Ok(self
-            .active()?
-            .by_id
-            .values()
-            .map(|entry| DecisionSnapshot {
-                decision_id: entry.decision_id,
-                chosen: entry.chosen.clone(),
-                answer: entry.answer.clone(),
-                alternatives: entry.alternatives.clone(),
-            })
-            .collect())
-    }
-
-    pub fn restore_decisions(&self, snapshot: &[DecisionSnapshot]) -> Result<()> {
-        let mut inner = self.active()?;
-        for item in snapshot {
-            if let Some(entry) = inner.by_id.get_mut(&item.decision_id) {
-                entry.chosen.clone_from(&item.chosen);
-                entry.answer.clone_from(&item.answer);
-                entry.alternatives.clone_from(&item.alternatives);
-            }
         }
         Ok(())
     }

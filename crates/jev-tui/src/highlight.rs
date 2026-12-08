@@ -1,27 +1,28 @@
 use crate::theme::{ColorTier, Theme};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
+use std::fmt;
 use std::sync::LazyLock;
 use syntect::easy::HighlightLines;
-use syntect::highlighting::{FontStyle, Theme as Palette};
+use syntect::highlighting::FontStyle;
 use syntect::parsing::{SyntaxReference, SyntaxSet};
-use two_face::theme::EmbeddedThemeName;
+use two_face::theme::{EmbeddedLazyThemeSet, EmbeddedThemeName};
 
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
-static DARK: LazyLock<Palette> = LazyLock::new(|| {
-    two_face::theme::extra()
-        .get(EmbeddedThemeName::Base16OceanDark)
-        .clone()
-});
-static LIGHT: LazyLock<Palette> = LazyLock::new(|| {
-    two_face::theme::extra()
-        .get(EmbeddedThemeName::InspiredGithub)
-        .clone()
-});
+static THEMES: LazyLock<EmbeddedLazyThemeSet> = LazyLock::new(two_face::theme::extra);
 
 pub struct Highlighter {
     lines: Option<HighlightLines<'static>>,
     theme: Theme,
+}
+
+impl fmt::Debug for Highlighter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Highlighter")
+            .field("active", &self.lines.is_some())
+            .field("theme", &self.theme)
+            .finish()
+    }
 }
 
 impl Highlighter {
@@ -30,11 +31,15 @@ impl Highlighter {
             theme.color_tier(),
             ColorTier::TrueColor | ColorTier::Ansi256
         );
-        let palette: &'static Palette = if theme.light() { &LIGHT } else { &DARK };
+        let name = if theme.light() {
+            EmbeddedThemeName::InspiredGithub
+        } else {
+            EmbeddedThemeName::Base16OceanDark
+        };
         let lines = colored
             .then(|| syntax(token))
             .flatten()
-            .map(|syntax| HighlightLines::new(syntax, palette));
+            .map(|syntax| HighlightLines::new(syntax, THEMES.get(name)));
         Self { lines, theme }
     }
 

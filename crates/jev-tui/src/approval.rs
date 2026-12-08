@@ -1,11 +1,8 @@
 use crate::layout::one_line;
 use crate::theme::{Glyph, Role, Theme};
-use crate::transcript::{Live, ToolStatus};
+use jev_core::transcript::{Live, ToolStatus};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::text::{Line, Span};
-
-pub const KEYS: &str = "y allow · n deny · a always";
-pub const DRAFT: &str = "send or erase your line, then y allow · n deny · a always";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
@@ -42,7 +39,12 @@ pub fn overlay(live: &Live, theme: Theme, width: usize, drafting: bool) -> Vec<L
     } else {
         format!("Allow {} {target}?", live.card.tool)
     };
-    let keys = if drafting { DRAFT } else { KEYS };
+    let sep = theme.glyph(Glyph::Separator);
+    let keys = if drafting {
+        format!("send or erase your line, then y allow {sep} n deny {sep} a always")
+    } else {
+        format!("y allow {sep} n deny {sep} a always")
+    };
     vec![
         Line::styled(rule, theme.style(Role::Border)),
         crate::layout::clip_line(

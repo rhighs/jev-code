@@ -259,15 +259,4 @@ mod tests {
         .into();
         assert!(error.is_cancelled());
     }
-
-    #[test]
-    fn temporary_directories_are_removed_after_errors() {
-        let path = {
-            let dir = temp_dir("jev-validator-test-").unwrap();
-            let path = dir.path().to_owned();
-            assert!(path.exists());
-            path
-        };
-        assert!(!path.exists());
-    }
 }

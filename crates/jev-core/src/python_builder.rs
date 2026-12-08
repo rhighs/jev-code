@@ -22,7 +22,7 @@ use crate::python_nodes::{
 };
 use crate::python_units::{Peer, UnitRepair, WaveBuilder, WaveQuestion};
 use crate::run_context::{DecisionKind, DecisionPathEntry, PythonNode, RunContext, attempt_scope};
-use crate::types::{DecisionIdentity, Error, Result, num};
+use crate::types::{DecisionIdentity, Error, Result, num, text_of};
 use crate::vocab::string_token_pieces;
 
 const MAX_BLOCK_STATEMENTS: usize = 16;
@@ -251,12 +251,6 @@ fn hole() -> PythonNode {
 
 fn load() -> PythonNode {
     node("Load", json!({}))
-}
-
-fn text_of(value: &Value) -> String {
-    value
-        .as_str()
-        .map_or_else(|| value.to_string(), str::to_owned)
 }
 
 fn count_of(label: &str) -> Result<u64> {

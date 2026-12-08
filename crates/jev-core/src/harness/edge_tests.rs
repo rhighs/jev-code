@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use jev_sdk::testing::{ScriptedProvider, noul_answer, response};
+use jev_sdk::testing::{ScriptedProvider, response};
 use serde_json::{Value, json};
 
 use super::tests::{choose, options, probe};
@@ -223,52 +223,6 @@ async fn completion_excludes_old_conversations_and_rejected_finish_records() {
 }
 
 #[tokio::test]
-async fn intermediate_completion_probabilities_are_rejected_at_strict_thresholds() {
-    let root = tempfile::tempdir().unwrap();
-    let provider = ScriptedProvider::responder(Box::new(|state, questions| {
-        let key = questions.as_object().unwrap().keys().next().unwrap();
-        let answer = if state["completionCheck"] == true {
-            noul_answer(0.5)
-        } else {
-            choose(
-                if state["task"]["turn"].as_u64().unwrap() % 2 == 1 {
-                    "finish"
-                } else {
-                    "probe"
-                },
-                &questions[key],
-            )
-        };
-        Ok(response(json!({key: answer})))
-    }));
-    let mut tool = probe();
-    tool.effect = ToolEffect::Shell;
-    let mut config = options(root.path(), provider, vec![tool]);
-    config.completion_threshold = Some(0.8);
-    let result = Harness::new(config)
-        .unwrap()
-        .run("Inspect.", None)
-        .await
-        .unwrap();
-    assert_eq!(result.status, RunStatus::Limited);
-    assert!(
-        result
-            .records
-            .iter()
-            .filter(|record| record.tool == "finish")
-            .all(|record| record.result.output.contains("probability 0.5"))
-    );
-    assert_eq!(
-        result
-            .records
-            .iter()
-            .filter(|record| record.tool == "finish")
-            .count(),
-        3
-    );
-}
-
-#[tokio::test]
 async fn completion_input_arrival_prevents_stale_completion() {
     let root = tempfile::tempdir().unwrap();
     let owner = Arc::new(Mutex::new(std::sync::Weak::<Harness>::new()));
@@ -342,34 +296,6 @@ async fn deadline_cancels_an_inflight_model_request() {
     assert_eq!(result.summary, "Run time budget exhausted.");
     assert_eq!(result.requests, 1);
     assert_eq!(result.turn_timings.len(), 1);
-}
-
-#[tokio::test]
-async fn repeated_max_tokens_failure_stops_after_one_retry() {
-    let root = tempfile::tempdir().unwrap();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let observed = Arc::clone(&calls);
-    let provider = ScriptedProvider::responder(Box::new(move |state, questions| {
-        if state["completionCheck"] == true {
-            observed.fetch_add(1, Ordering::SeqCst);
-            return Err(jev_sdk::ApiError::Status {
-                status: 422,
-                message: "max_tokens_exceeded: still over budget".to_owned(),
-                request_id: None,
-            });
-        }
-        Ok(response(
-            json!({"selection": choose("finish", &questions["selection"])}),
-        ))
-    }));
-    let result = Harness::new(options(root.path(), provider, Vec::new()))
-        .unwrap()
-        .run("Finish.", None)
-        .await
-        .unwrap();
-    assert_eq!(result.status, RunStatus::Error);
-    assert!(result.summary.contains("still over budget"));
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]

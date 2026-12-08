@@ -16,6 +16,7 @@ use ratatui::layout::Size;
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use ratatui::widgets::Widget;
+use std::fmt;
 use std::io;
 use std::io::Stderr;
 use std::io::Write;
@@ -33,6 +34,14 @@ static HOOK: Once = Once::new();
 pub struct Backend {
     inner: CrosstermBackend<Stderr>,
     inline_origin: Position,
+}
+
+impl fmt::Debug for Backend {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Backend")
+            .field("inline_origin", &self.inline_origin)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Backend {
@@ -178,6 +187,16 @@ pub struct Session {
     restored: bool,
 }
 
+impl fmt::Debug for Session {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Session")
+            .field("height", &self.height)
+            .field("size", &self.size)
+            .field("restored", &self.restored)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Session {
     pub fn start(height: u16) -> io::Result<Self> {
         arm_panic_hook();
@@ -221,10 +240,6 @@ impl Session {
     pub fn terminal(&mut self) -> &mut Terminal<Backend> {
         self.cache_origin();
         &mut self.terminal
-    }
-
-    pub fn height(&self) -> u16 {
-        self.height
     }
 
     pub fn resize(&mut self, height: u16) -> io::Result<()> {

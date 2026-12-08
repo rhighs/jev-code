@@ -1,9 +1,11 @@
-use crate::diff::{DiffKind, DiffLine, marker};
+use std::fmt::Write as _;
+
 use crate::highlight::Highlighter;
 use crate::layout::{clean, clip, clip_line, one_line, wrap};
 use crate::markdown;
-use crate::theme::{Glyph, Role, Theme};
-use crate::transcript::{
+use crate::theme::{ColorTier, Glyph, Role, Theme};
+use jev_core::diff::{DiffKind, DiffLine, marker};
+use jev_core::transcript::{
     Body, Decision, Item, Live, OUTPUT_LINES, Summary, Tone, ToolItem, ToolStatus, Transcript,
     decision_head, pct,
 };
@@ -33,6 +35,10 @@ impl Ctx {
 
     fn glyph(self, glyph: Glyph) -> &'static str {
         self.theme.glyph(glyph)
+    }
+
+    fn sep(self) -> &'static str {
+        self.glyph(Glyph::Separator)
     }
 
     fn fit(self, line: Line<'static>) -> Line<'static> {
@@ -115,8 +121,9 @@ pub fn header(card: &ToolItem, ctx: Ctx) -> Line<'static> {
     if !target.is_empty() {
         spans.push(Span::styled(format!(" {target}"), ctx.style(Role::Primary)));
     }
+    let sep = ctx.sep();
     spans.push(Span::styled(
-        format!(" · {}", facts.join(" · ")),
+        format!(" {sep} {}", facts.join(&format!(" {sep} "))),
         ctx.style(Role::Dim),
     ));
     ctx.fit(Line::from(spans))
@@ -129,7 +136,7 @@ fn more(count: usize, noun: &str, hint: Option<&str>, ctx: Ctx) -> Line<'static>
         plural(count as u64, noun)
     );
     if let Some(hint) = hint {
-        text.push_str(&format!(" · {hint}"));
+        let _ = write!(text, " {} {hint}", ctx.sep());
     }
     ctx.bar(vec![Span::styled(text, ctx.style(Role::Dim))])
 }
@@ -169,17 +176,14 @@ pub fn diff_view(path: &str, hunk: &[DiffLine], ctx: Ctx) -> Vec<Line<'static>> 
                 DiffKind::Skip => spans.push(Span::styled(text, ctx.style(Role::Dim))),
                 DiffKind::Context => spans.extend(highlighter.line(&text)),
                 DiffKind::Add | DiffKind::Remove => {
-                    let tint = ctx.theme.fg(role);
-                    spans.extend(highlighter.line(&text).into_iter().map(|span| {
-                        let style = if ctx.theme.color_tier() == crate::theme::ColorTier::TrueColor
-                            || ctx.theme.color_tier() == crate::theme::ColorTier::Ansi256
-                        {
-                            span.style
-                        } else {
-                            Style::default().fg(tint.unwrap_or_default())
-                        };
-                        Span::styled(span.content, style)
-                    }));
+                    if matches!(
+                        ctx.theme.color_tier(),
+                        ColorTier::TrueColor | ColorTier::Ansi256
+                    ) {
+                        spans.extend(highlighter.line(&text));
+                    } else {
+                        spans.push(Span::styled(text, ctx.style(role)));
+                    }
                 }
             }
             ctx.bar(spans)
@@ -233,12 +237,14 @@ pub fn tool(card: &ToolItem, ctx: Ctx) -> Vec<Line<'static>> {
     out
 }
 
-fn decision_text(decision: &Decision) -> String {
+fn decision_text(decision: &Decision, ctx: Ctx) -> String {
+    let sep = ctx.sep();
     let mut head = decision_head(decision);
-    if let Some(unit) = &decision.unit
-        && let Some(first) = head.first_mut()
-    {
-        *first = format!("{unit} · {first}");
+    if let Some(first) = head.first_mut() {
+        *first = first.replace('→', ctx.glyph(Glyph::Arrow));
+        if let Some(unit) = &decision.unit {
+            *first = format!("{unit} {sep} {first}");
+        }
     }
     let alternatives: Vec<String> = decision
         .options
@@ -249,12 +255,15 @@ fn decision_text(decision: &Decision) -> String {
     if !alternatives.is_empty() {
         head.push(format!("alt {}", alternatives.join(", ")));
     }
-    head.join(" · ")
+    head.join(&format!(" {sep} "))
 }
 
 fn tagged(glyph: Glyph, label: &str, text: &str, role: Role, ctx: Ctx) -> Line<'static> {
     ctx.fit(Line::from(vec![
-        Span::styled(format!("{} {label} · ", ctx.glyph(glyph)), ctx.style(role)),
+        Span::styled(
+            format!("{} {label} {} ", ctx.glyph(glyph), ctx.sep()),
+            ctx.style(role),
+        ),
         Span::styled(one_line(text), ctx.style(Role::Primary)),
     ]))
 }
@@ -288,20 +297,22 @@ pub fn item(item: &Item, ctx: Ctx) -> Vec<Line<'static>> {
         Item::Tool(card) => tool(card, ctx),
         Item::Turn { turn, files, plan } => {
             let rule = ctx.glyph(Glyph::Rule).repeat(2);
-            let mut text = format!("{rule} turn {turn} · {}", plural(*files, "file"));
+            let sep = ctx.sep();
+            let mut text = format!("{rule} turn {turn} {sep} {}", plural(*files, "file"));
             let plan = one_line(plan.split('\n').next().unwrap_or_default());
             if !plan.is_empty() {
-                text.push_str(&format!(" · plan: {plan}"));
+                let _ = write!(text, " {sep} plan: {plan}");
             }
             vec![ctx.fit(Line::styled(text, ctx.style(Role::Dim)))]
         }
         Item::Trace(decisions) => {
+            let sep = ctx.sep();
             let title = if decisions.is_empty() {
-                "trace · no decisions".to_owned()
+                format!("trace {sep} no decisions")
             } else {
-                format!("trace · {}", plural(decisions.len() as u64, "decision"))
+                format!("trace {sep} {}", plural(decisions.len() as u64, "decision"))
             };
-            let mut out = vec![Line::styled(title, ctx.style(Role::Strong))];
+            let mut out = vec![ctx.fit(Line::styled(title, ctx.style(Role::Strong)))];
             out.extend(decisions.iter().map(|decision| {
                 let role = if decision.low_confidence {
                     Role::Warning
@@ -309,7 +320,7 @@ pub fn item(item: &Item, ctx: Ctx) -> Vec<Line<'static>> {
                     Role::Primary
                 };
                 ctx.fit(Line::styled(
-                    format!("  {}", one_line(&decision_text(decision))),
+                    format!("  {}", one_line(&decision_text(decision, ctx))),
                     ctx.style(role),
                 ))
             }));
@@ -354,11 +365,10 @@ pub fn summary(summary: &Summary, ctx: Ctx) -> Vec<Line<'static>> {
     } else {
         Role::Warning
     };
-    let label = serde_json::to_value(summary.status)
-        .ok()
-        .and_then(|value| value.as_str().map(str::to_owned))
-        .unwrap_or_default();
-    let mut out = vec![Line::styled(format!("[{label}]"), ctx.style(role))];
+    let mut out = vec![Line::styled(
+        format!("[{}]", summary.status.as_str()),
+        ctx.style(role),
+    )];
     let indent = |text: &str| {
         ctx.fit(Line::styled(
             format!("  {}", one_line(text)),
@@ -379,17 +389,25 @@ pub fn summary(summary: &Summary, ctx: Ctx) -> Vec<Line<'static>> {
             out.push(Line::from(spans));
         }
     }
-    out.push(ctx.fit(Line::styled(budget.join(" · "), ctx.style(Role::Dim))));
+    out.push(ctx.fit(Line::styled(
+        budget.join(&format!(" {} ", ctx.sep())),
+        ctx.style(Role::Dim),
+    )));
     out
 }
 
 pub fn strip(state: &Transcript, ctx: Ctx, frame: usize) -> Line<'static> {
+    let text = state
+        .strip()
+        .replace('·', ctx.sep())
+        .replace('…', ctx.glyph(Glyph::Ellipsis))
+        .replace('→', ctx.glyph(Glyph::Arrow));
     ctx.fit(Line::from(vec![
         Span::styled(
             format!("{} ", ctx.theme.spinner(frame)),
             ctx.style(Role::Accent),
         ),
-        Span::styled(state.strip(), ctx.style(Role::Dim)),
+        Span::styled(text, ctx.style(Role::Dim)),
     ]))
 }
 
@@ -435,8 +453,9 @@ pub fn live(
         ));
     }
     if let Some(search) = &live.search {
+        let search = one_line(search).replace('·', ctx.sep());
         out.push(ctx.fit(Line::styled(
-            format!("  search · {}", clip(&one_line(search), ctx.width, "")),
+            format!("  search {} {}", ctx.sep(), clip(&search, ctx.width, "")),
             ctx.style(Role::Dim),
         )));
     }

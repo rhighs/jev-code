@@ -381,16 +381,6 @@ pub fn normalize_unit_task(objective: &str) -> String {
 }
 
 #[must_use]
-pub fn cached_peer(unit: &CachedUnit) -> Peer {
-    Peer {
-        name: unit.name.clone(),
-        arity: unit.arity,
-        purpose: unit.purpose.clone(),
-        module: unit.module.clone(),
-    }
-}
-
-#[must_use]
 pub fn unit_from_cached(cached: &CachedUnit) -> Unit {
     Unit {
         name: cached.name.clone(),
@@ -431,10 +421,6 @@ pub fn load_unit_cache(
 
 pub fn save_unit_cache(context: &RunContext, target: &str, entry: UnitCacheEntry) -> Result<()> {
     context.set_units(target, Some(entry))
-}
-
-pub fn drop_unit_cache(context: &RunContext, target: &str) -> Result<()> {
-    context.set_units(target, None)
 }
 
 pub fn invalidate_cached_bodies(
@@ -1388,11 +1374,6 @@ mod tests {
                 .is_none()
         );
         assert!(context.units("main.py").unwrap().is_none());
-    }
-
-    #[test]
-    fn task_normalization_collapses_whitespace() {
-        assert_eq!(normalize_unit_task("  write\n a   tool \t"), "write a tool");
     }
 
     #[test]

@@ -402,7 +402,9 @@ async fn custom_spelling_stops_after_three_repeats_and_at_the_piece_cap() -> Tes
             .map(|answer| json!({"answer":answer, "once":true}))
             .collect();
         script[3]["answer"] = json!({"value":"print"});
-        script.extend(pieces.iter().map(|piece| json!({"answer":{"value":serde_json::to_string(piece).unwrap_or_default()}, "once":true})));
+        for piece in &pieces {
+            script.push(json!({"answer":{"value":serde_json::to_string(piece)?}, "once":true}));
+        }
         if succeeds {
             script.push(json!({"answer":"finish", "once":true}));
         }

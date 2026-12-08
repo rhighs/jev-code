@@ -120,37 +120,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn paths_stay_inside_the_workspace_and_follow_symlinked_parents() {
-        let dir =
-            tempfile::tempdir().unwrap_or_else(|error| std::panic::panic_any(error.to_string()));
-        let root = std::fs::canonicalize(dir.path()).unwrap_or_default();
+    fn paths_stay_inside_the_workspace_and_follow_symlinked_parents() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = std::fs::canonicalize(dir.path())?;
         assert_eq!(
             resolve_workspace_path(&root, "a/b.txt", false).ok(),
             Some(root.join("a/b.txt"))
         );
         assert!(resolve_workspace_path(&root, "../x", false).is_err());
         assert!(resolve_workspace_path(&root, "", false).is_err());
-        let outside =
-            tempfile::tempdir().unwrap_or_else(|error| std::panic::panic_any(error.to_string()));
-        std::os::unix::fs::symlink(outside.path(), root.join("link")).unwrap_or_default();
+        let outside = tempfile::tempdir()?;
+        std::os::unix::fs::symlink(outside.path(), root.join("link"))?;
         assert!(resolve_workspace_path(&root, "link/file", false).is_err());
+        Ok(())
     }
 
     #[test]
-    fn listing_skips_vendored_directories_and_truncates() {
-        let dir =
-            tempfile::tempdir().unwrap_or_else(|error| std::panic::panic_any(error.to_string()));
+    fn listing_skips_vendored_directories_and_truncates() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
         for name in ["b.txt", "a.txt", "node_modules/x.js", "src/c.rs"] {
             let path = dir.path().join(name);
-            std::fs::create_dir_all(path.parent().unwrap_or(dir.path())).unwrap_or_default();
-            std::fs::write(path, "x").unwrap_or_default();
+            std::fs::create_dir_all(path.parent().unwrap_or(dir.path()))?;
+            std::fs::write(path, "x")?;
         }
-        let listing = list_workspace(dir.path(), 10).unwrap_or(Listing {
-            files: vec![],
-            truncated: true,
-        });
+        let listing = list_workspace(dir.path(), 10).expect("workspace listing should succeed");
         assert_eq!(listing.files, vec!["a.txt", "b.txt", "src/c.rs"]);
         assert!(!listing.truncated);
         assert!(list_workspace(dir.path(), 2).is_ok_and(|listing| listing.truncated));
+        Ok(())
     }
 }

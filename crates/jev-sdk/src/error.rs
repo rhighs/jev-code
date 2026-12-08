@@ -82,11 +82,6 @@ impl Error {
     }
 
     #[must_use]
-    pub fn decision(message: impl Into<String>) -> Self {
-        Self::invalid(message)
-    }
-
-    #[must_use]
     pub fn limit(message: impl Into<String>) -> Self {
         Self::Limit {
             message: message.into(),

@@ -3,7 +3,7 @@ use crate::composer::{self, Composer, Input};
 use crate::render::{self, Ctx, LIVE_LINES};
 use crate::terminal::Session;
 use crate::theme::Theme;
-use crate::transcript::{SessionEvent, Tone, Transcript};
+use jev_core::transcript::{SessionEvent, Tone, Transcript};
 use jev_core::types::HarnessEvent;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::text::Line;
@@ -35,11 +35,13 @@ pub enum Command {
     Exit,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Screen {
     pub lines: Vec<Line<'static>>,
     pub cursor: (u16, u16),
 }
 
+#[derive(Debug)]
 pub struct App {
     pub transcript: Transcript,
     pub composer: Composer,
@@ -65,6 +67,10 @@ impl App {
 
     pub fn closed(&self) -> bool {
         self.closed
+    }
+
+    fn animating(&self) -> bool {
+        self.running || self.transcript.live.is_some()
     }
 
     pub fn tick(&mut self) {
@@ -187,10 +193,16 @@ pub fn run(theme: Theme, updates: &Receiver<Update>, commands: &Sender<Command>)
     let mut app = App::new(theme);
     let mut session = Session::start(crate::terminal::MIN_VIEWPORT)?;
     let mut last_tick = Instant::now();
+    let mut last_size = session.terminal().size()?;
+    let mut dirty = true;
     loop {
+        let mut updated = false;
         loop {
             match updates.try_recv() {
-                Ok(update) => app.update(update),
+                Ok(update) => {
+                    app.update(update);
+                    updated = true;
+                }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     app.closed = true;
@@ -198,29 +210,50 @@ pub fn run(theme: Theme, updates: &Receiver<Update>, commands: &Sender<Command>)
                 }
             }
         }
-        let width = session.terminal().size()?.width;
-        session.print(app.printable(width))?;
+        let size = session.terminal().size()?;
+        if updated || size != last_size {
+            dirty = true;
+            last_size = size;
+        }
+        if updated {
+            session.print(app.printable(size.width))?;
+        }
         if app.closed() {
             break;
         }
-        let screen = app.screen(width);
-        let rows = u16::try_from(screen.lines.len()).unwrap_or(u16::MAX);
-        session.resize(rows)?;
-        session.terminal().draw(|frame| {
-            let area = frame.area();
-            frame.render_widget(Paragraph::new(screen.lines), area);
-            frame.set_cursor_position((
-                area.x.saturating_add(screen.cursor.0),
-                area.y
-                    .saturating_add(screen.cursor.1.min(area.height.saturating_sub(1))),
-            ));
-        })?;
-        let wait = TICK.saturating_sub(last_tick.elapsed());
+        if dirty {
+            let screen = app.screen(size.width);
+            let rows = u16::try_from(screen.lines.len()).unwrap_or(u16::MAX);
+            session.resize(rows)?;
+            session.terminal().draw(|frame| {
+                let area = frame.area();
+                frame.render_widget(Paragraph::new(screen.lines), area);
+                frame.set_cursor_position((
+                    area.x.saturating_add(screen.cursor.0),
+                    area.y
+                        .saturating_add(screen.cursor.1.min(area.height.saturating_sub(1))),
+                ));
+            })?;
+            dirty = false;
+        }
+        let wait = if app.animating() {
+            TICK.saturating_sub(last_tick.elapsed())
+        } else {
+            TICK
+        };
         if event::poll(wait)? {
             let command = match event::read()? {
-                Event::Key(key) if key.kind != KeyEventKind::Release => app.key(key),
+                Event::Key(key) if key.kind != KeyEventKind::Release => {
+                    dirty = true;
+                    app.key(key)
+                }
                 Event::Paste(text) => {
+                    dirty = true;
                     app.paste(&text);
+                    None
+                }
+                Event::Resize(_, _) => {
+                    dirty = true;
                     None
                 }
                 _ => None,
@@ -232,8 +265,13 @@ pub fn run(theme: Theme, updates: &Receiver<Update>, commands: &Sender<Command>)
                 }
             }
         }
-        if last_tick.elapsed() >= TICK {
-            app.tick();
+        if app.animating() {
+            if last_tick.elapsed() >= TICK {
+                app.tick();
+                last_tick = Instant::now();
+                dirty = true;
+            }
+        } else {
             last_tick = Instant::now();
         }
     }

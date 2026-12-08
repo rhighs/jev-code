@@ -112,7 +112,6 @@ pub enum Role {
     Warning,
     Success,
     Error,
-    Code,
     Heading,
     Link,
     Quote,
@@ -124,8 +123,8 @@ pub enum Role {
 impl Role {
     fn rgb(self, light: bool) -> (u8, u8, u8) {
         match (self, light) {
-            (Self::Primary | Self::Prompt | Self::Code, false) => (220, 220, 220),
-            (Self::Primary | Self::Prompt | Self::Code, true) => (30, 30, 30),
+            (Self::Primary | Self::Prompt, false) => (220, 220, 220),
+            (Self::Primary | Self::Prompt, true) => (30, 30, 30),
             (Self::Strong, false) => (245, 245, 245),
             (Self::Strong, true) => (0, 0, 0),
             (Self::Dim | Self::Border, false) => (128, 128, 128),
@@ -147,7 +146,7 @@ impl Role {
 
     fn ansi16(self, light: bool) -> Color {
         let color = match self {
-            Self::Primary | Self::Prompt | Self::Code | Self::Strong => Color::Reset,
+            Self::Primary | Self::Prompt | Self::Strong => Color::Reset,
             Self::Dim | Self::Border | Self::Quote => Color::DarkGray,
             Self::Accent => Color::Cyan,
             Self::Link | Self::Heading => Color::LightBlue,
@@ -187,10 +186,10 @@ pub enum Glyph {
     Rule,
     Ellipsis,
     Arrow,
+    Separator,
     Resume,
     Update,
     Bullet,
-    Selected,
 }
 
 impl Glyph {
@@ -208,10 +207,10 @@ impl Glyph {
             Self::Rule => ("─", "-"),
             Self::Ellipsis => ("…", "..."),
             Self::Arrow => ("→", "->"),
+            Self::Separator => ("·", "-"),
             Self::Resume => ("⤵", "^"),
             Self::Update => ("↳", ">"),
             Self::Bullet => ("•", "*"),
-            Self::Selected => ("❯", ">"),
         };
         match tier {
             GlyphTier::Blocks => blocks,
@@ -247,24 +246,12 @@ impl Theme {
         }
     }
 
-    pub fn from_env() -> Self {
-        Self::detect(|name| std::env::var(name).ok())
-    }
-
-    pub fn with_light(self, light: bool) -> Self {
-        Self { light, ..self }
-    }
-
     pub fn light(self) -> bool {
         self.light
     }
 
     pub fn color_tier(self) -> ColorTier {
         self.color
-    }
-
-    pub fn glyph_tier(self) -> GlyphTier {
-        self.glyph
     }
 
     pub fn glyph(self, glyph: Glyph) -> &'static str {
@@ -282,7 +269,7 @@ impl Theme {
         let (red, green, blue) = role.rgb(self.light);
         match self.color {
             ColorTier::Mono => None,
-            _ if matches!(role, Role::Primary | Role::Prompt | Role::Code) => Some(Color::Reset),
+            _ if matches!(role, Role::Primary | Role::Prompt) => Some(Color::Reset),
             ColorTier::TrueColor => Some(Color::Rgb(red, green, blue)),
             ColorTier::Ansi256 => Some(Color::Indexed(nearest_256(red, green, blue))),
             ColorTier::Ansi16 => Some(role.ansi16(self.light)),

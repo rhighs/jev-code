@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use indexmap::IndexMap;
@@ -14,11 +15,15 @@ use super::core::{
 };
 use super::toolchain::{self, ToolRun};
 
+static UNICODE_ESCAPE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"\\u([0-9a-fA-F]{4})").ok());
+
 fn string(value: &str) -> String {
     let quoted = core::escape_double_quoted(value);
-    Regex::new(r"\\u([0-9a-fA-F]{4})").map_or(quoted.clone(), |pattern| {
-        pattern.replace_all(&quoted, "\\u{$1}").into_owned()
-    })
+    match UNICODE_ESCAPE.as_ref() {
+        Some(pattern) => pattern.replace_all(&quoted, "\\u{$1}").into_owned(),
+        None => quoted,
+    }
 }
 
 pub fn expr(value: &Expr) -> String {

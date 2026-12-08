@@ -1,9 +1,7 @@
-use std::path::Path;
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use jev_sdk::{Error, Result, Signal};
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::decisions::{Decisions, State};
@@ -12,8 +10,6 @@ use crate::lang;
 use crate::pattern::Pattern;
 use crate::python_ast;
 use crate::run_context::RunContext;
-use crate::tools;
-use crate::workspace;
 
 pub type GenerateHook = Arc<
     dyn for<'a> Fn(
@@ -89,7 +85,7 @@ pub fn python_ast_adapter() -> AstAdapter {
 
 #[must_use]
 pub fn bundled_ast_adapters() -> Vec<AstAdapter> {
-    lang::index::bundled_dialects()
+    lang::bundled_dialects()
         .into_iter()
         .map(|dialect| {
             let id = dialect.id.to_owned();
@@ -278,139 +274,5 @@ impl AstRegistry {
             }
         }
         best.cloned()
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct Installed {
-    pub id: String,
-    pub module: String,
-}
-
-#[derive(Deserialize, Serialize)]
-struct InstalledConfig {
-    version: u64,
-    adapters: Vec<Installed>,
-}
-
-pub async fn list_installed_ast_config(root: &Path) -> Result<Vec<Installed>> {
-    let path = workspace::resolve_workspace_path(root, ".jev/asts.json", false)?;
-    let raw = match tokio::fs::read_to_string(path).await {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error.into()),
-    };
-    let config: InstalledConfig = serde_json::from_str(&raw)
-        .map_err(|_| Error::failed("Invalid .jev/asts.json configuration."))?;
-    if config.version != 1 || config.adapters.len() > 64 {
-        return Err(Error::failed("Invalid .jev/asts.json configuration."));
-    }
-
-    Ok(config.adapters)
-}
-
-pub fn load_ast_module(specifier: &str) -> Result<Vec<AstAdapter>> {
-    let Some(id) = specifier.strip_prefix("builtin:") else {
-        return Err(Error::failed(format!(
-            "JavaScript AST adapter modules are not supported by the Rust build: {specifier}. Use a bundled adapter or register a Rust adapter through AstRegistry::register()."
-        )));
-    };
-    let bundled = bundled_ast_adapters();
-    let available = bundled
-        .iter()
-        .map(|adapter| adapter.id.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let adapter = bundled
-        .into_iter()
-        .find(|adapter| adapter.id == id)
-        .ok_or_else(|| {
-            Error::failed(format!(
-                "Unknown bundled AST adapter: {id}. Bundled: {available}."
-            ))
-        })?;
-
-    Ok(vec![adapter])
-}
-
-pub async fn load_installed_asts(root: &Path) -> Result<Vec<AstAdapter>> {
-    for entry in list_installed_ast_config(root).await? {
-        if !load_ast_module(&entry.module)?
-            .iter()
-            .any(|adapter| adapter.id == entry.id)
-        {
-            return Err(Error::failed(format!(
-                "Installed AST adapter {} is missing from {}.",
-                entry.id, entry.module
-            )));
-        }
-    }
-
-    Ok(Vec::new())
-}
-
-pub async fn install_ast_module(_root: &Path, specifier: &str) -> Result<Vec<String>> {
-    Ok(load_ast_module(specifier)?
-        .into_iter()
-        .map(|adapter| adapter.id)
-        .collect())
-}
-
-pub async fn remove_ast_adapter(root: &Path, id: &str) -> Result<()> {
-    let path = workspace::resolve_workspace_path(root, ".jev/asts.json", false)?;
-    let directory = path
-        .parent()
-        .ok_or_else(|| Error::failed("Missing AST configuration directory."))?;
-    tokio::fs::create_dir_all(directory).await?;
-    let lock_path = workspace::resolve_workspace_path(root, ".jev/asts.lock", false)?;
-    let lock = tokio::fs::OpenOptions::new().write(true).create_new(true).open(&lock_path).await
-        .map_err(|error| Error::from(error).with_message("AST configuration is busy or inaccessible; retry after the other install finishes."))?;
-    let result = async {
-        let mut entries = list_installed_ast_config(root).await?;
-        if !entries.iter().any(|entry| entry.id == id) {
-            return Err(Error::failed(format!("No installed AST adapter: {id}")));
-        }
-        entries.retain(|entry| entry.id != id);
-        let config = InstalledConfig {
-            version: 1,
-            adapters: entries,
-        };
-        let raw = format!("{}\n", serde_json::to_string_pretty(&config)?);
-        tools::atomic_write(&path, &raw, &Signal::never()).await
-    }
-    .await;
-    drop(lock);
-    let cleanup = tokio::fs::remove_file(lock_path).await;
-    result?;
-    cleanup?;
-
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn bundled_installs_do_not_create_configuration() -> Result<()> {
-        let root = tempfile::tempdir()?;
-        assert_eq!(
-            install_ast_module(root.path(), "builtin:typescript").await?,
-            ["typescript"]
-        );
-        assert!(!root.path().join(".jev").exists());
-        assert!(load_installed_asts(root.path()).await?.is_empty());
-        let failure = install_ast_module(root.path(), "./json.mjs")
-            .await
-            .err()
-            .ok_or_else(|| Error::failed("Expected an unsupported module error."))?;
-        assert!(
-            failure
-                .to_string()
-                .contains("not supported by the Rust build")
-        );
-        assert!(!root.path().join(".jev").exists());
-
-        Ok(())
     }
 }

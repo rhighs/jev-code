@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use futures_util::future::{BoxFuture, try_join_all};
@@ -30,6 +31,35 @@ pub struct Slot<T> {
     pub id: String,
     pub description: String,
     pub productions: Vec<Production<T>>,
+}
+
+impl<T> fmt::Debug for Body<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Complete(_) => f.write_str("Body::Complete(..)"),
+            Self::Branch(_, _) => f.write_str("Body::Branch(..)"),
+        }
+    }
+}
+
+impl<T> fmt::Debug for Production<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Production")
+            .field("id", &self.id)
+            .field("description", &self.description)
+            .field("body", &self.body)
+            .finish()
+    }
+}
+
+impl<T> fmt::Debug for Slot<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Slot")
+            .field("id", &self.id)
+            .field("description", &self.description)
+            .field("productions", &self.productions)
+            .finish()
+    }
 }
 
 pub fn complete<T, F, Fut>(
@@ -85,6 +115,16 @@ pub struct TreeOptions {
     pub state: Option<SlotHook>,
     pub instructions: Option<InstructionHook>,
     pub max_slots: usize,
+}
+
+impl fmt::Debug for TreeOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TreeOptions")
+            .field("state", &self.state.as_ref().map(|_| "<fn>"))
+            .field("instructions", &self.instructions.as_ref().map(|_| "<fn>"))
+            .field("max_slots", &self.max_slots)
+            .finish()
+    }
 }
 
 impl Default for TreeOptions {
@@ -214,7 +254,12 @@ impl Runner {
                 slot.productions
                     .iter()
                     .position(|production| production.id == decision.value)
-                    .unwrap_or_default()
+                    .ok_or_else(|| {
+                        Error::invalid(format!(
+                            "Jev returned an unavailable production: {}",
+                            decision.value
+                        ))
+                    })?
             };
             let production = slot.productions.swap_remove(index);
             match production.body {

@@ -75,16 +75,6 @@ impl Field {
             },
         }
     }
-
-    #[must_use]
-    pub fn type_name(&self) -> &'static str {
-        match self.kind {
-            FieldKind::String { .. } => "string",
-            FieldKind::Number { .. } => "number",
-            FieldKind::Boolean => "boolean",
-            FieldKind::Enum { .. } => "enum",
-        }
-    }
 }
 
 pub type Fields = IndexMap<String, Field>;
@@ -632,15 +622,6 @@ impl Serialize for HarnessEvent {
 }
 
 #[must_use]
-pub fn string_of(value: Option<&Value>) -> String {
-    match value {
-        None | Some(Value::Null) => String::new(),
-        Some(Value::String(text)) => text.clone(),
-        Some(other) => other.to_string(),
-    }
-}
-
-#[must_use]
 pub fn text_of(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
@@ -650,4 +631,30 @@ pub fn text_of(value: &Value) -> String {
         Value::Null => "null".to_owned(),
         other => other.to_string(),
     }
+}
+
+pub fn uuid_v4() -> Result<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|error| Error::failed(error.to_string()))?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Ok(format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0],
+        bytes[1],
+        bytes[2],
+        bytes[3],
+        bytes[4],
+        bytes[5],
+        bytes[6],
+        bytes[7],
+        bytes[8],
+        bytes[9],
+        bytes[10],
+        bytes[11],
+        bytes[12],
+        bytes[13],
+        bytes[14],
+        bytes[15]
+    ))
 }

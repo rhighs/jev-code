@@ -1,27 +1,31 @@
 use std::collections::HashSet;
+use std::fmt::Write;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
-use futures_util::future;
+use futures_util::stream::{self, StreamExt, TryStreamExt};
 use jev_sdk::DecisionProvider;
 use jev_sdk::Signal;
 use serde_json::{Value, json};
-use time::OffsetDateTime;
 
 use crate::decision_context::{self, ContextPart};
 use crate::decisions::{Decisions, State};
 use crate::grid::MAX_GRID_REQUEST_BYTES;
 use crate::run_context::RunContext;
-use crate::types::{DecisionEventData, Error, EventBody, HarnessEvent, Result};
+use crate::timing;
+use crate::types::{DecisionEventData, Error, EventBody, HarnessEvent, Result, uuid_v4};
 
 const FAIL: usize = 125;
 const MAX_CHOICES: usize = 100;
+const DEFAULT_CONCURRENCY: usize = 4;
 const LEVELS: [&str; 4] = [
     "does not satisfy",
     "partially satisfies",
     "mostly satisfies",
     "fully satisfies",
 ];
+
+pub const DECIDE_HELP: &str = "jev-code decide [options] [\"<question>\"]\n\nModes (choose one):\n  \"<question>\" --choices a,b  Choose one label for stdin; prints \"label confidence\" and exits with the label index\n  --true \"<statement>\"        Print the probability the statement holds for stdin; exits 0 at or above --threshold (0.5)\n  --score \"<criterion>\"       Print the expected level over a four-level rubric for stdin\n  --spec <file.json>          Run [{ question, choices } | { true, threshold? } | { score }] over stdin\n\nOptions:\n  --threshold <0..1>          Cutoff for --true (default 0.5)\n  --lines                     Evaluate each non-empty line independently with --true or --score\n  --json                      Emit each answer as a decision event JSON line\n  --truncate                  Decide on the UTF-8 head when stdin exceeds the request budget\n  -h, --help                  Show this help\n";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DecideResult {
@@ -79,10 +83,12 @@ impl Arguments {
                     }
                     Value::String(value)
                 }
-                "lines" | "json" | "truncate" if inline.is_none() => Value::Bool(true),
+                "lines" | "json" | "truncate" | "help" if inline.is_none() => Value::Bool(true),
+                _ if word == "-h" => Value::Bool(true),
                 _ => return Err(Error::failed(format!("Unknown or invalid option {word}."))),
             };
-            args.values.insert(name.to_owned(), value);
+            let key = if word == "-h" { "help" } else { name };
+            args.values.insert(key.to_owned(), value);
         }
         Ok(args)
     }
@@ -117,7 +123,6 @@ fn labels(raw: &[String]) -> Result<Vec<String>> {
 
 fn threshold(raw: &Value, flag: &str) -> Result<f64> {
     let value = match raw {
-        Value::String(text) if text.trim().is_empty() => Some(0.0),
         Value::String(text) => text.trim().parse::<f64>().ok(),
         Value::Number(number) => number.as_f64(),
         _ => None,
@@ -291,37 +296,11 @@ async fn ask(root: &Decisions, input: &str, entry: &SpecEntry) -> Result<Answer>
     Ok(Answer { data, value, line })
 }
 
-fn run_id() -> Result<String> {
-    let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes).map_err(|error| Error::failed(error.to_string()))?;
-    bytes[6] = (bytes[6] & 15) | 64;
-    bytes[8] = (bytes[8] & 63) | 128;
-    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    Ok(format!(
-        "{}-{}-{}-{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..]
-    ))
-}
-
 fn event(data: DecisionEventData, run_id: &str, started: Instant) -> Result<String> {
-    let now = OffsetDateTime::now_utc();
     let event = HarnessEvent {
         body: EventBody::Decision(data),
         run_id: run_id.to_owned(),
-        timestamp: format!(
-            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
-            now.year(),
-            u8::from(now.month()),
-            now.day(),
-            now.hour(),
-            now.minute(),
-            now.second(),
-            now.millisecond()
-        ),
+        timestamp: timing::utc_now_rfc3339(),
         elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         turn: 0,
     };
@@ -330,22 +309,51 @@ fn event(data: DecisionEventData, run_id: &str, started: Instant) -> Result<Stri
         .map_err(|error| Error::failed(error.to_string()))
 }
 
-async fn execute(
-    argv: &[String],
-    input: &str,
-    provider: Arc<dyn DecisionProvider>,
-    stderr: &mut String,
-) -> Result<(String, usize)> {
-    let started = Instant::now();
-    let id = run_id()?;
+#[derive(Clone, Debug, PartialEq)]
+pub enum DecideMode {
+    Help,
+    Choices {
+        question: String,
+        choices: Vec<String>,
+    },
+    True {
+        statement: String,
+        cutoff: f64,
+        has_threshold: bool,
+    },
+    Score {
+        criteria: String,
+    },
+    Spec {
+        path: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParsedDecide {
+    pub mode: DecideMode,
+    pub lines: bool,
+    pub json: bool,
+    pub truncate: bool,
+}
+
+pub fn parse_decide_args(argv: &[String]) -> Result<ParsedDecide> {
     let args = Arguments::parse(argv)?;
+    if args.has("help") {
+        return Ok(ParsedDecide {
+            mode: DecideMode::Help,
+            lines: false,
+            json: false,
+            truncate: false,
+        });
+    }
     let modes: Vec<&str> = ["choices", "true", "score", "spec"]
         .into_iter()
         .filter(|key| args.has(key))
         .collect();
     if modes.len() != 1 {
         return Err(Error::failed(
-            "Use exactly one of \"<question>\" --choices a,b, --true \"<statement>\", --score \"<criteria>\", or --spec <file.json>.",
+            "Use exactly one of \"<question>\" --choices a,b, --true \"<statement>\", --score \"<criterion>\", or --spec <file.json>.",
         ));
     }
     let mode = modes[0];
@@ -370,28 +378,74 @@ async fn execute(
         .map(|raw| threshold(raw, "--threshold"))
         .transpose()?
         .unwrap_or(0.5);
-    let spec = if mode == "spec" {
-        let text = tokio::fs::read_to_string(args.text("spec"))
-            .await
-            .map_err(|error| Error::failed(error.to_string()))?;
-        parse_spec(&text)?
-    } else {
-        Vec::new()
-    };
     if matches!(mode, "true" | "score") && args.text(mode).is_empty() {
         return Err(Error::failed(format!(
             "--{mode} needs {}.",
             if mode == "true" {
                 "a statement"
             } else {
-                "a criteria"
+                "a criterion"
             }
         )));
     }
-    let question = args.positionals.first().map_or_else(
-        || if mode == "spec" { "" } else { args.text(mode) },
-        String::as_str,
-    );
+    let parsed_mode = match mode {
+        "choices" => DecideMode::Choices {
+            question: args.positionals[0].clone(),
+            choices: labels(
+                &args
+                    .text("choices")
+                    .split(',')
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>(),
+            )?,
+        },
+        "true" => DecideMode::True {
+            statement: args.text("true").to_owned(),
+            cutoff,
+            has_threshold: args.has("threshold"),
+        },
+        "score" => DecideMode::Score {
+            criteria: args.text("score").to_owned(),
+        },
+        _ => DecideMode::Spec {
+            path: args.text("spec").to_owned(),
+        },
+    };
+    Ok(ParsedDecide {
+        mode: parsed_mode,
+        lines: args.has("lines"),
+        json: args.has("json"),
+        truncate: args.has("truncate"),
+    })
+}
+
+async fn execute(
+    argv: &[String],
+    input: &str,
+    provider: Arc<dyn DecisionProvider>,
+    stderr: &mut String,
+) -> Result<(String, usize)> {
+    let started = Instant::now();
+    let id = uuid_v4()?;
+    let parsed = parse_decide_args(argv)?;
+    if matches!(parsed.mode, DecideMode::Help) {
+        return Ok((DECIDE_HELP.to_owned(), 0));
+    }
+    let spec = match &parsed.mode {
+        DecideMode::Spec { path } => {
+            let text = tokio::fs::read_to_string(path)
+                .await
+                .map_err(|error| Error::failed(error.to_string()))?;
+            parse_spec(&text)?
+        }
+        _ => Vec::new(),
+    };
+    let question = match &parsed.mode {
+        DecideMode::Choices { question, .. } => question.as_str(),
+        DecideMode::True { statement, .. } => statement.as_str(),
+        DecideMode::Score { criteria } => criteria.as_str(),
+        DecideMode::Spec { .. } | DecideMode::Help => "",
+    };
     let (context, trimmed) = decision_context::build_decision_context(
         &[ContextPart {
             key: "input".to_owned(),
@@ -407,96 +461,122 @@ async fn execute(
         .and_then(Value::as_str)
         .unwrap_or_default();
     if !trimmed.is_empty() {
-        if !args.has("truncate") {
+        if !parsed.truncate {
             return Err(Error::failed(format!(
                 "input is {} bytes; only {} fit. Pass --truncate to decide on the head alone.",
                 input.len(),
                 text.len()
             )));
         }
-        stderr.push_str(&format!("input truncated to {} bytes\n", text.len()));
+        let _ = writeln!(stderr, "input truncated to {} bytes", text.len());
     }
-    let lines: Vec<&str> = if args.has("lines") {
+    let lines: Vec<&str> = if parsed.lines {
         text.split('\n')
             .filter(|line| !line.trim().is_empty())
             .collect()
     } else {
         Vec::new()
     };
-    let count = if args.has("lines") {
+    let count = if parsed.lines {
         lines.len()
-    } else if mode == "spec" {
+    } else if matches!(parsed.mode, DecideMode::Spec { .. }) {
         spec.len()
     } else {
         1
     };
+    let concurrency = count.clamp(1, DEFAULT_CONCURRENCY);
     let root = Decisions::new(
         provider,
         u64::try_from(count).unwrap_or(u64::MAX - 2) + 2,
         &Signal::never(),
-        count.max(1),
+        concurrency,
         RunContext::new(),
         None,
     );
-    let entry = match mode {
-        "choices" => Some(SpecEntry::Choices {
-            question: question.to_owned(),
-            choices: labels(
-                &args
-                    .text("choices")
-                    .split(',')
-                    .map(str::to_owned)
-                    .collect::<Vec<_>>(),
-            )?,
-        }),
-        "true" => Some(SpecEntry::True {
-            statement: args.text("true").to_owned(),
-            threshold: None,
-        }),
-        "score" => Some(SpecEntry::Score {
-            criteria: args.text("score").to_owned(),
-        }),
-        _ => None,
+    let (cutoff, has_threshold, is_true, entry) = match &parsed.mode {
+        DecideMode::Choices { question, choices } => (
+            0.5,
+            false,
+            false,
+            Some(SpecEntry::Choices {
+                question: question.clone(),
+                choices: choices.clone(),
+            }),
+        ),
+        DecideMode::True {
+            statement,
+            cutoff,
+            has_threshold,
+        } => (
+            *cutoff,
+            *has_threshold,
+            true,
+            Some(SpecEntry::True {
+                statement: statement.clone(),
+                threshold: None,
+            }),
+        ),
+        DecideMode::Score { criteria } => (
+            0.5,
+            false,
+            false,
+            Some(SpecEntry::Score {
+                criteria: criteria.clone(),
+            }),
+        ),
+        DecideMode::Spec { .. } | DecideMode::Help => (0.5, false, false, None),
     };
     let mut out = String::new();
     let mut code = 0;
-    if args.has("lines") {
+    if parsed.lines {
         let entry = entry
             .as_ref()
             .ok_or_else(|| Error::failed("Missing line mode."))?;
-        let mut ranked = future::try_join_all(
+        let root_ref = &root;
+        let mut ranked: Vec<(usize, &str, Answer)> = stream::iter(
             lines
                 .iter()
-                .map(|line| async { Ok::<_, Error>((*line, ask(&root, line, entry).await?)) }),
+                .copied()
+                .enumerate()
+                .map(|(index, line)| async move {
+                    Ok::<_, Error>((index, line, ask(root_ref, line, entry).await?))
+                }),
         )
+        .buffer_unordered(concurrency)
+        .try_collect()
         .await?;
         ranked.sort_by(|a, b| {
-            b.1.value
+            b.2.value
                 .as_f64()
                 .unwrap_or_default()
-                .total_cmp(&a.1.value.as_f64().unwrap_or_default())
+                .total_cmp(&a.2.value.as_f64().unwrap_or_default())
+                .then_with(|| a.0.cmp(&b.0))
         });
-        for (line, mut answer) in ranked {
+        for (_, line, mut answer) in ranked {
             let value = answer.value.as_f64().unwrap_or_default();
-            if mode == "true" && args.has("threshold") && value < cutoff {
+            if is_true && has_threshold && value < cutoff {
                 continue;
             }
             answer.data.line = Some(line.to_owned());
-            out.push_str(&if args.has("json") {
-                event(answer.data, &id, started)?
+            if parsed.json {
+                out.push_str(&event(answer.data, &id, started)?);
             } else {
-                format!("{value:.2}\t{line}\n")
-            });
+                let _ = writeln!(out, "{value:.2}\t{line}");
+            }
         }
-    } else if mode == "spec" {
-        let answers =
-            future::try_join_all(spec.iter().map(|entry| ask(&root, text, entry))).await?;
+    } else if matches!(parsed.mode, DecideMode::Spec { .. }) {
+        let root_ref = &root;
+        let answers: Vec<Answer> =
+            stream::iter(spec.iter().map(|entry| ask(root_ref, text, entry)))
+                .buffered(concurrency)
+                .try_collect()
+                .await?;
         for answer in answers {
-            out.push_str(&if args.has("json") {
-                event(answer.data, &id, started)?
+            if parsed.json {
+                out.push_str(&event(answer.data, &id, started)?);
             } else {
-                format!("{}\n", answer.line)
-            });
+                let _ = writeln!(out, "{}", answer.line);
+            }
         }
     } else if let Some(entry) = entry {
         let answer = ask(&root, text, &entry).await?;
@@ -527,11 +607,11 @@ async fn execute(
                 format!("{value:.2} {}\n", LEVELS[level])
             }
         };
-        out.push_str(&if args.has("json") {
-            event(answer.data, &id, started)?
+        if parsed.json {
+            out.push_str(&event(answer.data, &id, started)?);
         } else {
-            plain
-        });
+            out.push_str(&plain);
+        }
     }
     Ok((out, code))
 }
@@ -549,7 +629,7 @@ pub async fn run_decide(
             code,
         },
         Err(error) => {
-            stderr.push_str(&format!("decide: {error}\n"));
+            let _ = writeln!(stderr, "decide: {error}");
             DecideResult {
                 stdout: String::new(),
                 stderr,
@@ -799,6 +879,7 @@ mod tests {
             &["--score", "x", "--threshold", "0.5"],
             &["--true", ""],
             &["--score", ""],
+            &["--true", "x", "--threshold", ""],
             &["--true", "x", "--threshold", "NaN"],
             &["--true", "x", "--threshold", "-1"],
         ];
@@ -808,6 +889,16 @@ mod tests {
             assert!(result.stdout.is_empty());
             assert!(!result.stderr.trim().is_empty());
         }
+        assert!(
+            parse_decide_args(&["--score".to_owned(), String::new()])
+                .unwrap_err()
+                .message()
+                .contains("a criterion")
+        );
+        assert_eq!(
+            parse_decide_args(&["--help".to_owned()]).unwrap().mode,
+            DecideMode::Help
+        );
         let hundred = (0..100)
             .map(|index| format!("c{index}"))
             .collect::<Vec<_>>()

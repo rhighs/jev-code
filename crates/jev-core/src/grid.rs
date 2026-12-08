@@ -12,7 +12,7 @@ use crate::decision_context::{clip_text, utf16_prefix};
 use crate::decisions::{Decisions, State, json_bytes};
 use crate::generation::{GenerateOptions, TextUpdate};
 use crate::types::{
-    Decoder, GridChange, GridCursor, GridProgress, ScoredCell, TextChange, TextProgress,
+    Decoder, GridChange, GridCursor, GridProgress, ScoredCell, TextChange, TextProgress, text_of,
 };
 
 pub const MAX_GRID_REQUEST_BYTES: usize = 24_000;
@@ -233,16 +233,6 @@ fn count(value: usize) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
 }
 
-fn text_of(value: Option<&Value>) -> String {
-    value
-        .map(|value| {
-            value
-                .as_str()
-                .map_or_else(|| value.to_string(), str::to_owned)
-        })
-        .unwrap_or_default()
-}
-
 struct GridState {
     cells: Vec<Option<String>>,
     completed: usize,
@@ -316,10 +306,10 @@ pub async fn generate_scored_grid(
     let batch_size = options.grid_batch_size.unwrap_or(8);
     let concurrency = options.concurrency.unwrap_or(4);
     if !(1..=128).contains(&batch_size) {
-        return Err(Error::failed("gridBatchSize must be 1–128."));
+        return Err(Error::failed("gridBatchSize must be 1-128."));
     }
     if !(1..=16).contains(&concurrency) {
-        return Err(Error::failed("concurrency must be 1–16."));
+        return Err(Error::failed("concurrency must be 1-16."));
     }
     let max_cells = options.max_steps.min(options.max_bytes + 1).min(MAX_CELLS);
     let mut texts = vec![Value::Object(state.clone()).to_string()];
@@ -408,7 +398,7 @@ pub async fn generate_scored_grid(
             state
                 .get("task")
                 .map_or_else(|| "{}".to_owned(), Value::to_string),
-            text_of(state.get("action")),
+            state.get("action").map(text_of).unwrap_or_default(),
         );
         let question_text = &|index: usize| {
             format!(
@@ -817,10 +807,25 @@ mod tests {
 
     #[test]
     fn alphabet_keys_special_characters_and_adds_unicode_from_the_task() {
-        let alphabet = character_alphabet(&["héllo".to_owned()]);
+        let alphabet = character_alphabet(&["héllo \u{1f30d}".to_owned()]);
         let keys: Vec<&str> = alphabet.iter().map(|symbol| symbol.key.as_str()).collect();
+        assert_eq!(
+            keys.iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            alphabet.len()
+        );
+        assert!(
+            alphabet
+                .iter()
+                .all(|symbol| symbol.value.chars().count() == usize::from(symbol.key != "END"))
+        );
         assert!(keys.contains(&"DOUBLE_QUOTE") && keys.contains(&"NEWLINE") && keys.contains(&"é"));
         assert_eq!(keys.last(), Some(&"END"));
+        for value in ["\u{1f30d}", "\u{e9}", " ", "\n", "\t", "\r", ""] {
+            assert!(alphabet.iter().any(|symbol| symbol.value == value));
+        }
         assert_eq!(describe_character("\n"), "one newline");
         assert_eq!(describe_character("a"), "the character a");
         assert_eq!(
