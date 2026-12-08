@@ -16,11 +16,11 @@ Starts an interactive coding session in a terminal. Use -p for one-shot tasks.
   --concurrency <n>       In-flight Jev requests shared by parallel units and grids (default: 4, max: 16)
   --search-width <n>      Candidates generated per Python unit; the best survivor is kept (default: 1, max: 8)
   --timeout-ms <n>         Total run time (default: 300000)
-  --tools <module>        Load additional tools exported as a tools array
-  --asts <module>         Load AST adapters for this session (repeatable)
-  --trust-asts            Allow importing adapters named by this workspace's .jev/asts.json
+  --tools <module>        Rejected: JavaScript tool modules need a Rust build
+  --asts <module>         Use a bundled AST adapter for this session (repeatable, builtin:<id>)
+  --trust-asts            Accepted for compatibility; installed JavaScript adapters stay unsupported
   --experimental-grid    Opt into character-grid fallback (slow/unreliable)
-  ast install <module>    Install local/npm AST adapters in this workspace
+  ast install <module>    Accept a bundled adapter id (builtin:<id>); JavaScript modules are rejected
   ast list               List available AST adapters
   ast remove <id>         Remove an installed adapter
   eval [task]             Run the live eval ladder (dev-only, implies --yes; honors --search-width)
@@ -35,7 +35,7 @@ Starts an interactive coding session in a terminal. Use -p for one-shot tasks.
   logout                  Forget the saved API key
   replay <run-id>         Render a saved .jev/runs or .jev/eval journal through the transcript
     --speed <x>               Pace events at x times real time (default: instant; gaps capped at 2 s)
-    --plain                   Print cards as text instead of the Ink view
+    --plain                   Print cards as text instead of the terminal view
   --resume <run-id|last>  Continue an interrupted run from its .jev/runs journal (no prompt)
   --eval-out <dir>        Directory for .jev/eval records (default: current directory)
   --json                  Emit JSONL events on stdout
