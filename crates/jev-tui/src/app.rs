@@ -18,8 +18,7 @@ use std::io;
 use std::sync::mpsc::{self, TryRecvError};
 use std::time::{Duration, Instant};
 
-const TICK: Duration = Duration::from_millis(33);
-const WELCOME_TICK: Duration = Duration::from_millis(66);
+const ANIM_TICK: Duration = Duration::from_millis(33);
 const BLINK: Duration = Duration::from_millis(530);
 const DRAW_GAP: Duration = Duration::from_millis(16);
 const CHANNEL_POLL: Duration = Duration::from_millis(25);
@@ -141,7 +140,6 @@ pub struct App {
     scroll_offset: usize,
     last_tail_height: usize,
     last_total_rows: usize,
-    banner_visible: bool,
     approval: Option<ApprovalForm>,
     approval_guard: RequestGuard,
     notice: Option<TransientNotice>,
@@ -174,7 +172,6 @@ impl App {
             scroll_offset: 0,
             last_tail_height: 0,
             last_total_rows: 0,
-            banner_visible: true,
             approval: None,
             approval_guard: RequestGuard::default(),
             notice: None,
@@ -247,10 +244,7 @@ impl App {
             return None;
         }
         if self.running || self.transcript.live.is_some() {
-            return Some(TICK);
-        }
-        if self.banner_visible {
-            return Some(WELCOME_TICK);
+            return Some(ANIM_TICK);
         }
         None
     }
@@ -472,9 +466,8 @@ impl App {
             self.banner_printed = true;
             let header = banner::welcome_lines(
                 &self.meta,
-                now_ms,
                 width,
-                u16::try_from(banner::ORB_HEIGHT).unwrap_or(7),
+                u16::try_from(banner::BANNER_HEIGHT).unwrap_or(4),
                 self.theme,
             );
             if !header.is_empty() {
@@ -547,9 +540,8 @@ impl App {
             u16::try_from(
                 banner::welcome_lines(
                     &self.meta,
-                    self.now_ms(now),
                     size.width,
-                    banner::ORB_HEIGHT as u16,
+                    u16::try_from(banner::BANNER_HEIGHT).unwrap_or(4),
                     self.theme,
                 )
                 .len(),
@@ -591,11 +583,9 @@ impl App {
                     if self.transcript.items.is_empty() && self.transcript.live.is_none() {
                         view.tail.height
                     } else {
-                        u16::try_from(banner::ORB_HEIGHT).unwrap_or(7)
+                        u16::try_from(banner::BANNER_HEIGHT).unwrap_or(4)
                     };
-                let mut combined =
-                    banner::welcome_lines(&self.meta, now_ms, width, banner_max, self.theme);
-                let banner_rows = combined.len();
+                let mut combined = banner::welcome_lines(&self.meta, width, banner_max, self.theme);
                 let mut body = render::transcript_lines(&self.transcript.items, ctx);
                 if let Some(live_card) = &self.transcript.live {
                     let live_lines = render::live_item(live_card, ctx);
@@ -618,36 +608,26 @@ impl App {
                     self.scroll_offset = max_scroll;
                 }
                 if body_empty {
-                    self.banner_visible = banner_rows > 0 && tail_height > 0;
                     combined.truncate(tail_height);
                     (combined, true)
                 } else {
                     let end = total.saturating_sub(self.scroll_offset);
                     let start = end.saturating_sub(tail_height);
-                    self.banner_visible = banner_rows > 0 && start < banner_rows;
                     (combined[start..end].to_vec(), false)
                 }
             }
             ScreenMode::Inline => {
                 self.scroll_offset = 0;
                 if let Some(live_card) = &self.transcript.live {
-                    self.banner_visible = false;
                     let lines = render::live_item(live_card, ctx);
                     self.last_total_rows = lines.len();
                     (lines, false)
                 } else if self.transcript.items.is_empty() && self.printed == 0 {
-                    let lines = banner::welcome_lines(
-                        &self.meta,
-                        now_ms,
-                        width,
-                        view.tail.height,
-                        self.theme,
-                    );
-                    self.banner_visible = !lines.is_empty();
+                    let lines =
+                        banner::welcome_lines(&self.meta, width, view.tail.height, self.theme);
                     self.last_total_rows = lines.len();
                     (lines, true)
                 } else {
-                    self.banner_visible = false;
                     self.last_total_rows = 0;
                     (Vec::new(), false)
                 }
@@ -1016,7 +996,7 @@ pub fn run(
 
 #[cfg(test)]
 mod tests {
-    use super::{App, NOTICE_TTL, Update};
+    use super::{ANIM_TICK, App, NOTICE_TTL, Update};
     use crate::theme::{ColorTier, GlyphTier, Theme};
     use std::time::{Duration, Instant};
 
@@ -1025,8 +1005,10 @@ mod tests {
         let theme = Theme::new(ColorTier::TrueColor, GlyphTier::Blocks);
         let mut app = App::new(theme);
         let t0 = Instant::now();
-        assert!(app.animation_cadence().is_some());
+        assert_eq!(app.animation_cadence(), None);
         assert!(app.caret_visible(t0));
+        app.update_at(Update::Running(true), t0);
+        assert_eq!(app.animation_cadence(), Some(ANIM_TICK));
         app.set_focused(false, t0);
         assert_eq!(app.animation_cadence(), None);
         assert!(!app.caret_visible(t0));

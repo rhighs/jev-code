@@ -378,36 +378,9 @@ a {
 
 .tui-banner {
   display: flex;
-  align-items: center;
-  gap: 20px;
+  flex-direction: column;
+  gap: 4px;
   margin-bottom: 24px;
-}
-
-.tui-orb {
-  width: 44px;
-  height: 44px;
-  border-radius: 999px;
-  background: radial-gradient(
-    circle at 35% 35%,
-    var(--ink) 0%,
-    var(--prompt) 26%,
-    var(--accent) 62%,
-    var(--accent-soft) 100%
-  );
-  flex: 0 0 auto;
-  animation: orb-breathe 5.4s ease-in-out infinite;
-}
-
-@keyframes orb-breathe {
-  0%,
-  100% {
-    filter: brightness(1);
-    transform: scale(1);
-  }
-  50% {
-    filter: brightness(1.1);
-    transform: scale(1.03);
-  }
 }
 
 .tui-brand {
@@ -739,10 +712,6 @@ a {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .tui-orb {
-    animation: none;
-  }
-
   .tui-step {
     transition: none;
     transform: none;

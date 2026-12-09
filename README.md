@@ -42,7 +42,7 @@ jev-code --resume last
 jev-code replay <run-id>
 ```
 
-Shell commands prompt for approval by default (`--yes` skips, `--confirm-writes` adds file edits). Prompts and relevant file excerpts go to TypeSafe's hosted API (`api.typesafe.ai`), and runs journal locally under `.jev/runs/`.
+Shell commands prompt for approval by default (`--yes` skips, `--confirm-writes` adds file edits).
 
 ## Decisions in the shell
 
@@ -55,10 +55,6 @@ jev-code decide --score "explains why, including root cause" < note.md
 ```
 
 `--choices` exits with the chosen index, `--true` exits `0` or `1` against `--threshold`, and errors exit `125`.
-
-## Limits
-
-Jev has a 32k context window, runtime repair is Python-only, and non-JS/TS languages require their compiler or interpreter on `PATH`.
 
 Full docs live in [docs/guide.md](docs/guide.md).
 

@@ -145,10 +145,10 @@ pub enum Role {
     FeedbackError,
     Attention,
     CommandPrompt,
-    PlasmaPurple,
-    PlasmaGreen,
-    PlasmaOrange,
-    PlasmaCore,
+    AccentMagenta,
+    AccentViolet,
+    AccentWarm,
+    AccentCore,
 }
 
 impl Role {
@@ -175,10 +175,10 @@ impl Role {
             Self::DiffRemovedEmphasis => (0xf6, 0x9a, 0x97),
             Self::DiffHunk => (0x7a, 0x8f, 0xb8),
             Self::CommandPrompt => (0x5f, 0xd7, 0xd8),
-            Self::PlasmaPurple => (0xb4, 0x4c, 0xff),
-            Self::PlasmaGreen => (0x22, 0xf2, 0xa2),
-            Self::PlasmaOrange => (0xff, 0x7a, 0x24),
-            Self::PlasmaCore => (0xff, 0xf0, 0xc2),
+            Self::AccentMagenta => (0xe2, 0x3f, 0xb0),
+            Self::AccentViolet => (0xb4, 0x4c, 0xff),
+            Self::AccentWarm => (0xff, 0x94, 0x36),
+            Self::AccentCore => (0xf5, 0xf4, 0xf0),
             Self::Info => (0xa6, 0xad, 0xbb),
             Self::FeedbackError => (0xef, 0x6f, 0x6b),
             Self::Attention => (0x5f, 0xc8, 0xd8),
@@ -199,10 +199,10 @@ impl Role {
             Self::Prompt => (0xa6, 0x44, 0x00),
             Self::Attention | Self::CommandPrompt => (0x00, 0x78, 0x8a),
             Self::Info => (0x5b, 0x62, 0x70),
-            Self::PlasmaPurple => (0x6b, 0x21, 0xa8),
-            Self::PlasmaGreen => (0x04, 0x78, 0x57),
-            Self::PlasmaOrange => (0xc2, 0x41, 0x0c),
-            Self::PlasmaCore => (0x92, 0x40, 0x0e),
+            Self::AccentMagenta => (0xa8, 0x1c, 0x7e),
+            Self::AccentViolet => (0x6b, 0x21, 0xa8),
+            Self::AccentWarm => (0xa6, 0x44, 0x00),
+            Self::AccentCore => (0x24, 0x1a, 0x24),
             Self::DiffHunk => (0x3d, 0x5a, 0x99),
             Self::DiffAddedEmphasis => (0x0d, 0x5c, 0x33),
             Self::DiffRemovedEmphasis => (0x8f, 0x1f, 0x1a),
@@ -230,15 +230,15 @@ impl Role {
             | Self::FeedbackError
             | Self::Failed
             | Self::DiffRemovedEmphasis
-            | Self::PlasmaOrange => Color::LightRed,
-            Self::Warning | Self::PlasmaCore => Color::LightYellow,
+            | Self::AccentWarm => Color::LightRed,
+            Self::Warning => Color::LightYellow,
+            Self::AccentCore => Color::White,
             Self::Running => Color::Yellow,
-            Self::Done | Self::ModeOn | Self::DiffAddedEmphasis | Self::PlasmaGreen => {
-                Color::LightGreen
-            }
+            Self::Done | Self::ModeOn | Self::DiffAddedEmphasis => Color::LightGreen,
             Self::DiffAdded => Color::Green,
             Self::DiffRemoved => Color::Red,
-            Self::PlasmaPurple => Color::LightMagenta,
+            Self::AccentMagenta => Color::LightMagenta,
+            Self::AccentViolet => Color::Magenta,
         }
     }
 }
@@ -631,7 +631,7 @@ impl Theme {
         )
     }
 
-    pub(crate) fn plasma_color(self, phase: f32, energy: f32) -> Option<Color> {
+    pub(crate) fn accent_color(self, phase: f32, energy: f32) -> Option<Color> {
         if self.color == ColorTier::Mono {
             return None;
         }
@@ -639,13 +639,13 @@ impl Theme {
         let energy = energy.clamp(0.0, 1.0);
         if self.color == ColorTier::Ansi16 {
             let role = if energy > 0.86 {
-                Role::PlasmaCore
+                Role::AccentCore
             } else if phase < 1.0 / 3.0 {
-                Role::PlasmaPurple
+                Role::AccentMagenta
             } else if phase < 2.0 / 3.0 {
-                Role::PlasmaGreen
+                Role::AccentViolet
             } else {
-                Role::PlasmaOrange
+                Role::AccentWarm
             };
             let color = role.ansi16();
             return Some(if self.light { on_light(color) } else { color });
@@ -658,9 +658,9 @@ impl Theme {
             }
         };
         let stops = [
-            rgb(Role::PlasmaPurple),
-            rgb(Role::PlasmaGreen),
-            rgb(Role::PlasmaOrange),
+            rgb(Role::AccentMagenta),
+            rgb(Role::AccentViolet),
+            rgb(Role::AccentWarm),
         ];
         let scaled = phase * 3.0;
         let idx = (scaled.floor() as usize) % 3;
@@ -668,7 +668,7 @@ impl Theme {
         let frac = scaled - scaled.floor();
         let t = 0.5 - 0.5 * (frac * std::f32::consts::PI).cos();
         let base = lerp_rgb(stops[idx], stops[next], t);
-        let core = rgb(Role::PlasmaCore);
+        let core = rgb(Role::AccentCore);
         let blended = if energy > 0.62 {
             let boost = ((energy - 0.62) / 0.38).clamp(0.0, 1.0);
             lerp_rgb(base, core, boost * 0.65)
@@ -712,6 +712,7 @@ fn on_light(color: Color) -> Color {
         Color::LightCyan => Color::Cyan,
         Color::LightMagenta => Color::Magenta,
         Color::Gray => Color::DarkGray,
+        Color::White => Color::Black,
         other => other,
     }
 }
@@ -780,7 +781,8 @@ fn distance(left: (u8, u8, u8), right: (u8, u8, u8)) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{ColorTier, GlyphTier, Theme};
+    use super::{ColorTier, GlyphTier, Role, Theme};
+    use ratatui::style::Color;
 
     fn env(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
         move |name| {
@@ -826,5 +828,41 @@ mod tests {
         assert_eq!(ascii.check(), "*");
         assert_eq!(ascii.cross(), "x");
         assert_eq!(ascii.spinner(160.0), "O");
+    }
+
+    #[test]
+    fn accent_palette_uses_jev_colors() {
+        let dark = Theme::new(ColorTier::TrueColor, GlyphTier::Blocks);
+        assert_eq!(
+            dark.fg(Role::AccentMagenta),
+            Some(Color::Rgb(0xe2, 0x3f, 0xb0))
+        );
+        assert_eq!(
+            dark.fg(Role::AccentViolet),
+            Some(Color::Rgb(0xb4, 0x4c, 0xff))
+        );
+        assert_eq!(
+            dark.fg(Role::AccentWarm),
+            Some(Color::Rgb(0xff, 0x94, 0x36))
+        );
+        assert_eq!(
+            dark.fg(Role::AccentCore),
+            Some(Color::Rgb(0xf5, 0xf4, 0xf0))
+        );
+        assert!(dark.accent_color(0.0, 0.8).is_some());
+        assert!(
+            Theme::new(ColorTier::Ansi256, GlyphTier::Blocks)
+                .accent_color(0.5, 0.7)
+                .is_some()
+        );
+        assert!(
+            Theme::new(ColorTier::Ansi16, GlyphTier::Blocks)
+                .accent_color(0.9, 0.9)
+                .is_some()
+        );
+        assert_eq!(
+            Theme::new(ColorTier::Mono, GlyphTier::Blocks).accent_color(0.2, 0.8),
+            None
+        );
     }
 }

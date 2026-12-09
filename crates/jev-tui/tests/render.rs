@@ -396,7 +396,7 @@ fn fullscreen_renders_welcome_popup_notice_and_scrollback() {
     );
 
     let idle = draw_app(&mut app, 88, 22, t0).join("\n");
-    assert!(idle.contains("jev code 0.4.0"), "{idle}");
+    assert!(idle.contains("jev-code 0.4.0"), "{idle}");
     assert!(idle.contains("/help"), "{idle}");
     assert!(idle.contains("ctrl+o expand"), "{idle}");
     assert!(idle.contains("╭"), "{idle}");
@@ -467,7 +467,7 @@ fn ascii_tier_and_narrow_width_have_zero_unicode_leaks() -> Result<(), String> {
         t0,
     );
 
-    for (w, h) in [(80, 22), (40, 14), (24, 12)] {
+    for (w, h) in [(80, 22), (40, 14), (24, 12), (10, 12)] {
         let banner_screen = draw_app(&mut app, w, h, t0).join("\n");
         assert!(banner_screen.is_ascii(), "banner {w}x{h}:\n{banner_screen}");
     }
@@ -531,4 +531,68 @@ fn ascii_tier_and_narrow_width_have_zero_unicode_leaks() -> Result<(), String> {
         "{approval_screen}"
     );
     Ok(())
+}
+
+#[test]
+fn welcome_banner_is_typographic_and_free_of_halfblock_glyphs() {
+    let t0 = Instant::now();
+    let meta = SessionMeta {
+        version: "0.5.1".to_owned(),
+        model: "typesafe/jev-v1".to_owned(),
+        workspace: "/tmp/jev-project".to_owned(),
+        branch: Some("main".to_owned()),
+        permissions: "ask".to_owned(),
+        replay: None,
+    };
+
+    for theme in [
+        dark(),
+        mono(),
+        Theme::new(ColorTier::Ansi16, GlyphTier::Ascii),
+    ] {
+        let mut app = App::new(theme);
+        app.update_at(Update::Meta(meta.clone()), t0);
+        for (w, h) in [(80, 20), (80, 8), (40, 14), (24, 12), (10, 12)] {
+            let screen = draw_app(&mut app, w, h, t0);
+            let banner: String = screen
+                .iter()
+                .take_while(|row| !row.starts_with('╭') && !row.starts_with('+'))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(banner.contains("jev-code"), "{w}x{h}:\n{banner}");
+            assert!(
+                !banner.contains('▀') && !banner.contains('▄') && !banner.contains('█'),
+                "{w}x{h}:\n{banner}"
+            );
+            if w >= 80 {
+                assert!(banner.contains("jev-code 0.5.1"), "{w}x{h}:\n{banner}");
+                assert!(banner.contains("jev-v1"), "{w}x{h}:\n{banner}");
+                assert!(
+                    banner.contains("/help   ! shell   /show <path>   /trace   ctrl+o expand"),
+                    "{w}x{h}:\n{banner}"
+                );
+            }
+        }
+    }
+
+    let theme = dark();
+    let mut app = App::new(theme);
+    app.update_at(Update::Meta(meta), t0);
+    let mut terminal =
+        Terminal::new(TestBackend::new(80, 20)).unwrap_or_else(|never| match never {});
+    let drawn = terminal.draw(|frame| app.render(frame, t0));
+    assert!(drawn.is_ok());
+    let buf = terminal.backend().buffer();
+    let expected_fg = theme.fg(Role::AccentMagenta);
+    for (idx, ch) in "jev-code".chars().enumerate() {
+        let x = u16::try_from(idx + 1).unwrap_or(u16::MAX);
+        let cell = buf.cell((x, 0));
+        assert!(cell.is_some());
+        if let Some(cell) = cell {
+            assert_eq!(cell.symbol(), ch.to_string());
+            assert_eq!(Some(cell.fg), expected_fg);
+            assert!(cell.modifier.contains(Modifier::BOLD));
+        }
+    }
 }

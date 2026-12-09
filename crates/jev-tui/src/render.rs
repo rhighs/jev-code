@@ -784,7 +784,7 @@ pub fn working(
     };
     let spinner_style = if waiting {
         theme.style(Role::Waiting)
-    } else if let Some(color) = theme.plasma_color(((now_ms.max(0.0) / 2800.0) % 1.0) as f32, 0.80)
+    } else if let Some(color) = theme.accent_color(((now_ms.max(0.0) / 2800.0) % 1.0) as f32, 0.80)
     {
         Style::default().fg(color).add_modifier(Modifier::BOLD)
     } else {
