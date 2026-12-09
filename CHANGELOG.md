@@ -2,6 +2,22 @@
 
 All notable changes to jev-code. Generated from conventional commits with `git-cliff -o CHANGELOG.md`.
 
+## [0.6.0] - 2026-12-09
+
+### Features
+
+- **core:** Add multi-provider decision backends, synth, and structured decide
+- **cli:** Add agent synth CLI, HTTP gateway, MCP server, and parity tests
+- **docker:** Add non-root gateway image, compose stack, smoke test, and GHCR workflow
+- **site:** Redesign website in Horizon-Omarchy style with full provider and gateway showcase
+
+### Documentation
+
+- Document multi-provider backends, agent synth CLI, and Docker MCP gateway
+
+### Chores
+
+- **release:** Prepare 0.6.0
 ## [0.5.2] - 2026-12-09
 
 ### Features
@@ -12,6 +28,10 @@ All notable changes to jev-code. Generated from conventional commits with `git-c
 
 - Remove jev-sdk and router, prune dead code and redundant tests
 - **tui:** Remove plasma orb from TUI, site, and session recording
+
+### Documentation
+
+- **release:** Update changelog for 0.5.2
 
 ### Tests
 
