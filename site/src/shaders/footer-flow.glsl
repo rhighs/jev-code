@@ -1,12 +1,10 @@
 precision mediump float;
 
 uniform vec2 u_resolution;
-uniform float u_time;
 uniform vec3 u_bg;
 uniform vec3 u_ink;
 uniform float u_pixel;
 uniform float u_scale;
-uniform float u_speed;
 uniform float u_intensity;
 
 float hash(vec2 p) {
@@ -46,10 +44,9 @@ void main() {
   vec2 uv = (cell * u_pixel) / u_resolution;
   float aspect = u_resolution.x / u_resolution.y;
   vec2 p = uv * vec2(aspect, 1.0) * u_scale;
-  float t = u_time * u_speed;
 
-  vec2 q = vec2(fbm(p + vec2(0.0, t)), fbm(p + vec2(5.2, 1.3) - vec2(t * 0.7, 0.0)));
-  vec2 r = vec2(fbm(p + 4.0 * q + vec2(1.7, 9.2) + t * 0.5), fbm(p + 4.0 * q + vec2(8.3, 2.8) - t * 0.3));
+  vec2 q = vec2(fbm(p), fbm(p + vec2(5.2, 1.3)));
+  vec2 r = vec2(fbm(p + 4.0 * q + vec2(1.7, 9.2)), fbm(p + 4.0 * q + vec2(8.3, 2.8)));
   float f = fbm(p + 4.0 * r);
 
   float rise = smoothstep(1.05, 0.0, uv.y);

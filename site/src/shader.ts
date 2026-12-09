@@ -6,10 +6,9 @@ type CachedUniform =
   | { kind: 'rgb'; location: WebGLUniformLocation; value: Rgb }
   | { kind: 'float'; location: WebGLUniformLocation; value: number; scaled: boolean };
 
-export interface ShaderOptions {
+interface ShaderOptions {
   uniforms: Record<string, UniformValue>;
   pixelUniforms?: string[];
-  animate?: boolean;
 }
 
 const VERTEX = `
@@ -79,7 +78,6 @@ function setup(
 
   const scaled = new Set(options.pixelUniforms ?? []);
   const resolution = gl.getUniformLocation(program, 'u_resolution');
-  const time = gl.getUniformLocation(program, 'u_time');
   const cachedUniforms: CachedUniform[] = [];
 
   for (const [name, value] of Object.entries(options.uniforms)) {
@@ -95,8 +93,6 @@ function setup(
     }
   }
 
-  const start = performance.now();
-
   return (cssWidth: number, cssHeight: number): void => {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const width = Math.max(1, Math.round(cssWidth * dpr));
@@ -110,10 +106,6 @@ function setup(
     gl.viewport(0, 0, width, height);
     if (resolution) {
       gl.uniform2f(resolution, width, height);
-    }
-
-    if (time) {
-      gl.uniform1f(time, (performance.now() - start) / 1000);
     }
 
     for (const uniform of cachedUniforms) {
@@ -138,39 +130,11 @@ export function mountShader(canvas: HTMLCanvasElement, fragment: string, options
     render(canvas.clientWidth, canvas.clientHeight);
   };
 
-  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-  let frame = 0;
-  let visible = true;
-
-  const loop = (): void => {
-    draw();
-    if (options.animate && visible && !reduceMotion.matches) {
-      frame = requestAnimationFrame(loop);
-    }
-  };
-
-  if (options.animate) {
-    new IntersectionObserver(([entry]) => {
-      visible = entry?.isIntersecting ?? false;
-      cancelAnimationFrame(frame);
-      if (visible) {
-        loop();
-      }
-    }).observe(canvas);
-
-    reduceMotion.addEventListener('change', () => {
-      cancelAnimationFrame(frame);
-      if (visible && !reduceMotion.matches) {
-        loop();
-      }
-    });
-  }
-
   new ResizeObserver(() => {
     draw();
   }).observe(canvas);
 
-  loop();
+  draw();
 }
 
 export function imageRenderer(

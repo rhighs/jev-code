@@ -6,10 +6,10 @@
     <meta name="color-scheme" content="dark" />
     <meta name="text-scale" content="scale" />
     <meta name="referrer" content="strict-origin-when-cross-origin" />
-    <title>jev-code: Rust coding agent and SDK for Jev</title>
+    <title>jev-code: Rust coding agent for Jev</title>
     <meta
       name="description"
-      content="MIT-licensed Rust coding agent and SDK for TypeSafe AI's Jev model. Builds validated syntax trees and runs commands with your approval."
+      content="MIT-licensed Rust coding agent for TypeSafe AI's Jev model. Builds validated syntax trees and runs commands with your approval."
     />
     <meta name="theme-color" content="#140A12" />
     <link rel="icon" type="image/png" href="/favicon.png" />
@@ -32,9 +32,6 @@
         <ul class="nav-links" role="list">
           <li>
             <a class="nav-link" href="https://github.com/rhighs/jev-code/blob/main/docs/guide.md">Docs</a>
-          </li>
-          <li>
-            <a class="nav-link" href="https://github.com/rhighs/jev-code/blob/main/docs/sdk.md">SDK</a>
           </li>
           <li>
             <a class="nav-link" href="https://github.com/rhighs/jev-code">
@@ -76,8 +73,7 @@
               <span class="sr-only" id="copy-status" role="status" aria-live="polite"></span>
             </div>
             <div class="hero-actions">
-              <a class="hero-link" href="https://github.com/rhighs/jev-code/blob/main/docs/guide.md">Read CLI guide</a>
-              <a class="hero-link" href="https://github.com/rhighs/jev-code/blob/main/docs/sdk.md">Rust SDK guide</a>
+              <a class="hero-link" href="https://github.com/rhighs/jev-code/blob/main/docs/guide.md">Read guide</a>
               <a class="hero-link" href="https://github.com/rhighs/jev-code">View source on GitHub</a>
             </div>
           </div>
@@ -99,33 +95,33 @@
               tabindex="0"
               role="region"
               aria-label="Terminal transcript"
-            ><code><span class="line"><span class="t-prompt">› write hello.py that prints Hello, world! and then run it with python3</span></span>
-<span class="line"><span class="t-mute">── turn 1 · 0 files</span></span>
-<span class="line"><span class="t-key">  unit_count</span><span class="t-arrow"> → </span><span class="t-val">0</span></span>
-<span class="line"><span class="t-key">  module_body</span><span class="t-arrow"> → </span><span class="t-val">expr</span></span>
-<span class="line"><span class="t-key">  expression</span><span class="t-arrow"> → </span><span class="t-val">call</span></span>
-<span class="line"><span class="t-key">  callee</span><span class="t-arrow"> → </span><span class="t-val">name_0</span></span>
-<span class="line"><span class="t-key">  argument_count</span><span class="t-arrow"> → </span><span class="t-val">1</span></span>
-<span class="line"><span class="t-key">  argument_0</span><span class="t-arrow"> → </span><span class="t-val">string</span></span>
-<span class="line"><span class="t-key">  string</span><span class="t-arrow"> → </span><span class="t-val">value_58</span></span>
-<span class="line"><span class="t-key">  module_body</span><span class="t-arrow"> → </span><span class="t-val">finish</span></span>
-<span class="line"><span class="t-ok">✓ write_file hello.py · 17 ms · 9 req</span></span>
-<span class="line"><span class="t-mute">  │   1  </span><span class="t-code">print('Hello, world!')</span></span>
-<span class="line"><span class="t-mute">── turn 2 · 1 file</span></span>
-<span class="line"><span class="t-key">  plan</span><span class="t-arrow"> → </span><span class="t-val">plan_0</span></span>
-<span class="line"><span class="t-mute">  │ </span><span>Hello, world!</span></span>
-<span class="line"><span class="t-ok">✓ bash 'python3' 'hello.py' · exit 0 · 34 ms · 3 req</span></span>
-<span class="line"><span class="t-mute">── turn 3 · 1 file</span></span>
-<span class="line"><span class="t-ok">[completed]</span></span>
-<span class="line"><span>  Wrote hello.py.</span></span>
-<span class="line"><span>  Bash exited with code 0.</span></span>
-<span class="line"><span class="t-mute">7.1 s · 3/50 turns · 16/512 requests · 23073 tokens · run e434ea67-d441-4488-b53f-f3af427b4d82</span></span></code></pre>
+            ><code><span class="line" data-kind="prompt"><span class="t-prompt">› write hello.py that prints Hello, world! and then run it with python3</span></span>
+<span class="line" data-kind="meta"><span class="t-mute">── turn 1 · 0 files</span></span>
+<span class="line" data-kind="decision"><span class="t-key">  unit_count</span><span class="t-arrow"> → </span><span class="t-val">0</span></span>
+<span class="line" data-kind="decision"><span class="t-key">  module_body</span><span class="t-arrow"> → </span><span class="t-val">expr</span></span>
+<span class="line" data-kind="decision"><span class="t-key">  expression</span><span class="t-arrow"> → </span><span class="t-val">call</span></span>
+<span class="line" data-kind="decision"><span class="t-key">  callee</span><span class="t-arrow"> → </span><span class="t-val">name_0</span></span>
+<span class="line" data-kind="decision"><span class="t-key">  argument_count</span><span class="t-arrow"> → </span><span class="t-val">1</span></span>
+<span class="line" data-kind="decision"><span class="t-key">  argument_0</span><span class="t-arrow"> → </span><span class="t-val">string</span></span>
+<span class="line" data-kind="decision"><span class="t-key">  string</span><span class="t-arrow"> → </span><span class="t-val">value_58</span></span>
+<span class="line" data-kind="decision"><span class="t-key">  module_body</span><span class="t-arrow"> → </span><span class="t-val">finish</span></span>
+<span class="line" data-kind="card"><span class="t-ok">✓ write_file hello.py · 17 ms · 9 req</span></span>
+<span class="line" data-kind="output"><span class="t-mute">  │   1  </span><span class="t-code">print('Hello, world!')</span></span>
+<span class="line" data-kind="meta"><span class="t-mute">── turn 2 · 1 file</span></span>
+<span class="line" data-kind="decision"><span class="t-key">  plan</span><span class="t-arrow"> → </span><span class="t-val">plan_0</span></span>
+<span class="line" data-kind="output"><span class="t-mute">  │ </span><span>Hello, world!</span></span>
+<span class="line" data-kind="card"><span class="t-ok">✓ bash 'python3' 'hello.py' · exit 0 · 34 ms · 3 req</span></span>
+<span class="line" data-kind="meta"><span class="t-mute">── turn 3 · 1 file</span></span>
+<span class="line" data-kind="card"><span class="t-ok">[completed]</span></span>
+<span class="line" data-kind="summary"><span>  Wrote hello.py.</span></span>
+<span class="line" data-kind="summary"><span>  Bash exited with code 0.</span></span>
+<span class="line" data-kind="summary"><span class="t-mute">7.1 s · 3/50 turns · 16/512 requests · 23073 tokens · run e434ea67-d441-4488-b53f-f3af427b4d82</span></span></code></pre>
           </div>
         </section>
       </div>
 
-      <section id="languages" class="languages" aria-labelledby="languages-heading">
-        <div class="container languages-inner">
+      <section class="languages" aria-labelledby="languages-heading">
+        <div class="container">
           <h2 class="languages-heading" id="languages-heading">Syntax trees checked by real toolchains.</h2>
           <ul class="languages-list" id="languages-list" role="list">
             <li data-lang="python">
@@ -168,11 +164,11 @@
         </div>
       </section>
 
-      <section id="limits" class="limits" aria-label="Runtime details">
+      <section class="limits" aria-label="Runtime details">
         <div class="container limits-strip">
           <p class="limits-line">
             Jev is TypeSafe AI's hosted decision model at <code>api.typesafe.ai</code>; <code>jev-code</code> is the
-            MIT-licensed Rust CLI and SDK.
+            MIT-licensed Rust CLI.
           </p>
           <p class="limits-line">
             Requests send task text, run state, options, and relevant file excerpts to <code>api.typesafe.ai</code>.
@@ -182,7 +178,7 @@
       </section>
     </main>
 
-    <footer id="footer" class="footer">
+    <footer class="footer">
       <canvas class="shader-bg" data-shader="footer" aria-hidden="true"></canvas>
       <div class="container footer-inner">
         <div class="footer-row">

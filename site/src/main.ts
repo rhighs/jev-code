@@ -1,6 +1,5 @@
 import './style.css';
 import { imageRenderer, mountShader } from './shader';
-import { session, type StepKind } from './session';
 import decisionField from './shaders/decision-field.glsl?raw';
 import footerFlow from './shaders/footer-flow.glsl?raw';
 import ditherFade from './shaders/dither-fade.glsl?raw';
@@ -16,7 +15,6 @@ if (heroCanvas) {
       ? { u_bg: '#140A12', u_ink: '#E23FB0', u_pixel: 3, u_scale: 1.6, u_fx: 0.22, u_fy: 0.86, u_spread: 0.3, u_seed: 3 }
       : { u_bg: '#140A12', u_ink: '#E23FB0', u_pixel: 4, u_scale: 2.2, u_fx: 0.8, u_fy: 0.72, u_spread: 0.44, u_seed: 3 },
     pixelUniforms: ['u_pixel'],
-    animate: false,
   });
 }
 
@@ -28,11 +26,9 @@ if (footerCanvas) {
       u_ink: '#371030',
       u_pixel: 5,
       u_scale: 2.2,
-      u_speed: 0.06,
       u_intensity: 1.25,
     },
     pixelUniforms: ['u_pixel'],
-    animate: false,
   });
 }
 
@@ -116,6 +112,8 @@ for (const button of document.querySelectorAll<HTMLButtonElement>('[data-copy]')
   });
 }
 
+type StepKind = 'prompt' | 'meta' | 'decision' | 'card' | 'output' | 'summary';
+
 const delayByKind: Record<StepKind, number> = {
   prompt: 0,
   meta: 180,
@@ -125,30 +123,18 @@ const delayByKind: Record<StepKind, number> = {
   summary: 120,
 };
 
+const isStepKind = (value: string | undefined): value is StepKind =>
+  value !== undefined && Object.hasOwn(delayByKind, value);
+
 const sessionEl = document.getElementById('session');
 const controlButton = document.querySelector<HTMLButtonElement>('#session-control');
 
 if (sessionEl) {
-  const codeEl = sessionEl.querySelector('code') ?? document.createElement('code');
-  const fragment = document.createDocumentFragment();
-
-  const rows = session.map((entry) => {
-    const line = document.createElement('span');
-    line.className = 'line';
-
-    for (const [text, cls] of entry.segments) {
-      const span = document.createElement('span');
-      if (cls) {
-        span.className = cls;
-      }
-
-      span.textContent = text;
-      line.append(span);
-    }
-
-    fragment.append(line);
-    return { kind: entry.kind, el: line };
-  });
+  const codeEl = sessionEl.querySelector('code');
+  const rows = Array.from(sessionEl.querySelectorAll<HTMLSpanElement>('.line')).map((el) => ({
+    kind: isStepKind(el.dataset.kind) ? el.dataset.kind : ('summary' as StepKind),
+    el,
+  }));
 
   const cursorLine = document.createElement('span');
   cursorLine.className = 'line';
@@ -156,15 +142,10 @@ if (sessionEl) {
   cursor.className = 'cursor';
   cursor.setAttribute('aria-hidden', 'true');
   cursorLine.append(cursor);
-  fragment.append(cursorLine);
+  codeEl?.append(cursorLine);
 
-  codeEl.replaceChildren(fragment);
-  if (!codeEl.parentElement) {
-    sessionEl.append(codeEl);
-  }
-
-  const promptRow = session.find((entry) => entry.kind === 'prompt');
-  const promptLength = promptRow?.segments[0]?.[0].length ?? 72;
+  const promptRow = rows.find((entry) => entry.kind === 'prompt');
+  const promptLength = promptRow?.el.textContent?.length ?? 72;
   sessionEl.style.setProperty('--prompt-steps', String(promptLength));
 
   let runId = 0;

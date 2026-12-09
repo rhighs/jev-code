@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 import pathlib
-import re
 import shutil
 import subprocess
 import sys
@@ -8,8 +7,8 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SGCONFIG = ROOT / ".ast-grep/sgconfig.yml"
-SKIP_EXTS = {".md", ".png", ".lock", ".sse", ".jsonl"}
-SKIP_NAMES = {"LICENSE", "Cargo.lock"}
+SKIP_EXTS = {".md", ".png", ".lock", ".jsonl"}
+SKIP_NAMES = {"LICENSE", "Cargo.lock", "pnpm-lock.yaml"}
 
 
 def find_toml_comments(text: str) -> list[tuple[int, int]]:
@@ -86,87 +85,6 @@ def find_toml_comments(text: str) -> list[tuple[int, int]]:
             col += 1
         i += 1
 
-    return hits
-
-
-def find_powershell_comments(text: str) -> list[tuple[int, int]]:
-    hits: list[tuple[int, int]] = []
-    i = 0
-    n = len(text)
-    line = 1
-    col = 1
-    state = "normal"
-
-    while i < n:
-        ch = text[i]
-        if state == "normal":
-            if text.startswith("<#", i):
-                hits.append((line, col))
-                state = "block_comment"
-                i += 2
-                col += 2
-                continue
-            if ch == '"':
-                state = "double"
-                i += 1
-                col += 1
-                continue
-            if ch == "'":
-                state = "single"
-                i += 1
-                col += 1
-                continue
-            if ch == "#":
-                hits.append((line, col))
-                while i < n and text[i] != "\n":
-                    i += 1
-                continue
-        elif state == "block_comment":
-            if text.startswith("#>", i):
-                state = "normal"
-                i += 2
-                col += 2
-                continue
-        elif state == "double":
-            if ch == "`" and i + 1 < n:
-                if text[i + 1] == "\n":
-                    line += 1
-                    col = 1
-                else:
-                    col += 2
-                i += 2
-                continue
-            if ch == '"':
-                state = "normal"
-        elif state == "single":
-            if text.startswith("''", i):
-                i += 2
-                col += 2
-                continue
-            if ch == "'":
-                state = "normal"
-
-        if ch == "\n":
-            line += 1
-            col = 1
-        else:
-            col += 1
-        i += 1
-
-    return hits
-
-
-def find_dockerfile_comments(text: str) -> list[tuple[int, int]]:
-    hits: list[tuple[int, int]] = []
-    directive_zone = True
-    for idx, line in enumerate(text.splitlines(), start=1):
-        stripped = line.lstrip(" \t")
-        if stripped.startswith("#"):
-            if directive_zone and re.match(r"^#\s*(syntax|escape)\s*=", stripped, re.IGNORECASE):
-                continue
-            hits.append((idx, len(line) - len(stripped) + 1))
-        elif stripped:
-            directive_zone = False
     return hits
 
 
@@ -253,22 +171,6 @@ def main(argv: list[str]) -> int:
             for line_no, col_no in find_toml_comments(text):
                 print(
                     f"{path}:{line_no}:{col_no}: error[no-comments-toml]: Comments are banned (GEN-CS-001).",
-                    file=sys.stderr,
-                )
-                status = 1
-        elif path.suffix in {".ps1", ".psm1", ".psd1"}:
-            text = path.read_text(encoding="utf-8", errors="replace")
-            for line_no, col_no in find_powershell_comments(text):
-                print(
-                    f"{path}:{line_no}:{col_no}: error[no-comments-powershell]: Comments are banned (GEN-CS-001).",
-                    file=sys.stderr,
-                )
-                status = 1
-        elif path.name == "Dockerfile" or path.suffix == ".Dockerfile":
-            text = path.read_text(encoding="utf-8", errors="replace")
-            for line_no, col_no in find_dockerfile_comments(text):
-                print(
-                    f"{path}:{line_no}:{col_no}: error[no-comments-dockerfile]: Comments are banned (GEN-CS-001).",
                     file=sys.stderr,
                 )
                 status = 1

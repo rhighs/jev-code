@@ -16,7 +16,6 @@
   p,
   h1,
   h2,
-  h3,
   a,
   button,
   img,
@@ -237,7 +236,6 @@
     background: var(--night);
     padding-block: 3rem;
     border-top: 1px solid var(--night-line);
-    container-type: inline-size;
   }
 
   .limits-strip {
