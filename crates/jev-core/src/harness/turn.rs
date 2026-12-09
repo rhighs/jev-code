@@ -1,6 +1,7 @@
 use std::sync::{Arc, PoisonError};
 
-use jev_sdk::{Criteria, Error, Result, Route, Router};
+use crate::decisions::{Criteria, State};
+use crate::error::{Error, Result};
 use serde_json::{Value, json};
 
 use super::run::Run;
@@ -9,7 +10,6 @@ use crate::decision_context::{
     self, ACTION_COMPACTION_LEVELS, COMPLETION_COMPACTION, MAX_DECISION_REQUEST_BYTES,
     compact_retry_state,
 };
-use crate::decisions::State;
 use crate::generation::{self, GenerateOptions, TextUpdate};
 use crate::grid;
 use crate::summary::completion_summary;
@@ -131,38 +131,16 @@ impl Run<'_> {
             return Ok(false);
         }
         self.action_size_failures = 0;
-        let router = Router::new(
-            criteria
-                .into_iter()
-                .map(|(key, description)| {
-                    (
-                        key.clone(),
-                        Route {
-                            description,
-                            value: key,
-                        },
-                    )
-                })
-                .collect(),
-        )?;
-        let observed = fit.state.clone();
-        let session = self
-            .decisions
-            .public_session(Arc::new(move || observed.clone()));
         let instruction = action_instruction(&fit.state);
-        let selected = match router.select(&session, &fit.state, &instruction).await {
-            Err(error) if error.is_max_tokens() => {
-                self.decisions.throw_if_aborted()?;
-                let retry = compact_retry_state(&fit.state);
-                let observed = retry.clone();
-                let session = self
-                    .decisions
-                    .public_session(Arc::new(move || observed.clone()));
-                router.select(&session, &retry, &instruction).await?
-            }
-            result => result?,
-        };
-        let action = selected.value.clone();
+        let action = self
+            .decisions
+            .choose_retry(
+                &fit.state,
+                &instruction,
+                &criteria,
+                Some(compact_retry_state),
+            )
+            .await?;
         self.events
             .emit(EventBody::Action(ActionData {
                 tool: action.clone(),
@@ -381,15 +359,10 @@ impl Run<'_> {
                         .to_owned(),
                 ),
             ]);
-            let threshold = self.harness.options.completion_threshold;
             let fit = decision_context::fit_decision_state(
                 &check,
                 &|candidate| {
-                    if threshold.is_some() {
-                        decision_context::decision_probability_bytes(candidate, instruction)
-                    } else {
-                        decision_context::decision_choice_bytes(candidate, instruction, &criteria)
-                    }
+                    decision_context::decision_choice_bytes(candidate, instruction, &criteria)
                 },
                 MAX_DECISION_REQUEST_BYTES,
                 &COMPLETION_COMPACTION,
@@ -400,30 +373,17 @@ impl Run<'_> {
                 self.fail(action, ToolArgs::new(), format!("Completion rejected ({}/3): size failure: the completion check could not run because the request exceeds the safe size budget after compaction (path=completion, bytes={}, cap={}, trimmed keys={}).", self.completion_rejections, fit.bytes, fit.cap, fit.trimmed_list())).await?;
                 return Ok(self.rejection_limit(true));
             }
-            let (accepted, reason) = if let Some(threshold) = threshold {
-                let probability = self
-                    .decisions
-                    .probability(&fit.state, instruction, Some(compact_retry_state))
-                    .await?;
-                (
-                    probability >= threshold,
-                    format!("satisfaction probability {probability}"),
+            let verdict = self
+                .decisions
+                .choose_retry(
+                    &fit.state,
+                    instruction,
+                    &criteria,
+                    Some(compact_retry_state),
                 )
-            } else {
-                let verdict = self
-                    .decisions
-                    .choose_retry(
-                        &fit.state,
-                        instruction,
-                        &criteria,
-                        Some(compact_retry_state),
-                    )
-                    .await?;
-                (
-                    verdict == "complete",
-                    "the completion check selected continue".to_owned(),
-                )
-            };
+                .await?;
+            let accepted = verdict == "complete";
+            let reason = "the completion check selected continue";
             if self.harness.has_pending() {
                 self.fail(
                     action,

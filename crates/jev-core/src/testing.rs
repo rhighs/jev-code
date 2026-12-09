@@ -40,11 +40,6 @@ impl ScriptedProvider {
     }
 
     #[must_use]
-    pub fn repeating(response: Value) -> Arc<Self> {
-        Self::responder(Box::new(move |_, _| Ok(response.clone())))
-    }
-
-    #[must_use]
     pub fn failing(error: ApiError) -> Arc<Self> {
         Self::responder(Box::new(move |_, _| Err(error.clone())))
     }

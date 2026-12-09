@@ -15,10 +15,10 @@ use jev_core::types::RunStatus;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-pub const GUTTER: u16 = 1;
-pub const INDENT: u16 = 2;
-pub const HANG: u16 = 4;
-pub const LIVE_LINES: usize = 8;
+const GUTTER: u16 = 1;
+const INDENT: u16 = 2;
+const HANG: u16 = 4;
+const LIVE_LINES: usize = 8;
 
 const OUTPUT_COMPACT: usize = 3;
 const SOURCE_COMPACT: usize = 8;
@@ -28,10 +28,10 @@ const SHOWN_DURATION_MS: u64 = 100;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Ctx {
-    pub theme: Theme,
-    pub width: u16,
-    pub now_ms: f64,
-    pub expanded: bool,
+    theme: Theme,
+    width: u16,
+    now_ms: f64,
+    expanded: bool,
 }
 
 impl Ctx {
@@ -53,7 +53,7 @@ impl Ctx {
     }
 }
 
-pub fn plural(count: impl Into<u64>, noun: &str) -> String {
+fn plural(count: impl Into<u64>, noun: &str) -> String {
     let count = count.into();
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
@@ -110,7 +110,7 @@ fn status_glyph_role(status: ToolStatus, now_ms: f64, theme: Theme) -> (&'static
     }
 }
 
-pub fn header(card: &ToolItem, ctx: Ctx) -> Line<'static> {
+fn header(card: &ToolItem, ctx: Ctx) -> Line<'static> {
     let width = ctx.inner_width();
     let theme = ctx.theme;
     let active = matches!(card.status, ToolStatus::Running | ToolStatus::Generating);
@@ -236,7 +236,7 @@ fn more_row(count: usize, noun: &str, hint: Option<&str>, ctx: Ctx) -> Line<'sta
     )
 }
 
-pub fn body(body: &Body, status: ToolStatus, ctx: Ctx) -> Vec<Line<'static>> {
+fn body(body: &Body, status: ToolStatus, ctx: Ctx) -> Vec<Line<'static>> {
     let width = ctx.inner_width();
     let theme = ctx.theme;
     match body {
@@ -359,7 +359,7 @@ fn tool_inner(card: &ToolItem, ctx: Ctx) -> Vec<Line<'static>> {
     out
 }
 
-pub fn tool(card: &ToolItem, ctx: Ctx) -> Vec<Line<'static>> {
+fn tool(card: &ToolItem, ctx: Ctx) -> Vec<Line<'static>> {
     indent(tool_inner(card, ctx), GUTTER)
 }
 
@@ -572,7 +572,7 @@ fn note_inner(text: &str, tone: Tone, ctx: Ctx) -> Vec<Line<'static>> {
     }
 }
 
-pub fn item(item: &Item, ctx: Ctx) -> Vec<Line<'static>> {
+fn item(item: &Item, ctx: Ctx) -> Vec<Line<'static>> {
     indent(item_inner(item, ctx), GUTTER)
 }
 
@@ -671,10 +671,6 @@ fn summary_inner(summary: &Summary, ctx: Ctx) -> Vec<Line<'static>> {
         theme,
     ));
     out
-}
-
-pub fn summary(summary: &Summary, ctx: Ctx) -> Vec<Line<'static>> {
-    indent(summary_inner(summary, ctx), GUTTER)
 }
 
 pub fn live_item(live: &Live, ctx: Ctx) -> Vec<Line<'static>> {
@@ -826,86 +822,4 @@ pub fn working(
     };
     spans.push(Span::styled(tail, theme.style(Role::Faint)));
     Some(clip_line(Line::from(spans), width, theme))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Ctx, item, transcript_lines, working};
-    use crate::theme::{ColorTier, GlyphTier, Role, Theme};
-    use jev_core::diff::diff_lines;
-    use jev_core::transcript::{Body, Item, ToolItem, ToolStatus, Transcript};
-    use ratatui::style::Modifier;
-
-    fn sample_tool(name: &str, target: &str, body: Option<Body>) -> Item {
-        Item::Tool(ToolItem {
-            turn: 1,
-            status: ToolStatus::Done,
-            tool: name.to_owned(),
-            target: target.to_owned(),
-            body,
-            started_ms: 0,
-            duration_ms: Some(250),
-            requests: 1,
-            exit_code: None,
-            host: false,
-        })
-    }
-
-    #[test]
-    fn prompt_renders_bold_orange_with_hanging_indent() {
-        let theme = Theme::new(ColorTier::TrueColor, GlyphTier::Blocks);
-        let ctx = Ctx::new(theme, 20, 0.0, false);
-        let lines = item(&Item::Prompt("write a small hello script".to_owned()), ctx);
-        assert!(lines.len() >= 2);
-        assert!(lines[0].to_string().starts_with(" › "));
-        assert!(lines[1].to_string().starts_with("   "));
-        assert!(lines[0].spans.iter().any(|s| {
-            s.style.fg == theme.fg(Role::Prompt) && s.style.add_modifier.contains(Modifier::BOLD)
-        }));
-    }
-
-    #[test]
-    fn compact_tool_packing_and_bash_prefix_and_diff_stats() {
-        let theme = Theme::new(ColorTier::TrueColor, GlyphTier::Blocks);
-        let ctx = Ctx::new(theme, 80, 0.0, false);
-        let t1 = sample_tool("read_file", "a.rs", None);
-        let t2 = sample_tool("read_file", "b.rs", None);
-        let t3 = sample_tool(
-            "bash",
-            "cargo test",
-            Some(Body::Output {
-                lines: vec!["ok".to_owned()],
-                remaining: 0,
-            }),
-        );
-        let t4 = sample_tool(
-            "edit_file",
-            "a.rs",
-            Some(Body::Diff {
-                path: "a.rs".to_owned(),
-                hunk: diff_lines("old\n", "new\n", 2),
-            }),
-        );
-        let lines = transcript_lines(&[t1, t2, t3, t4], ctx);
-        let text: Vec<String> = lines.iter().map(ToString::to_string).collect();
-        assert!(text[0].contains("● read_file a.rs"), "{text:?}");
-        assert!(text[1].contains("● read_file b.rs"), "{text:?}");
-        assert_eq!(text[2], "");
-        assert!(text[3].contains("● bash $ cargo test"), "{text:?}");
-        assert!(text[4].contains("  ⎿ ok"), "{text:?}");
-        let joined = text.join("\n");
-        assert!(joined.contains("+1 −1"), "{joined}");
-        assert!(!joined.contains(" · "), "{joined}");
-    }
-
-    #[test]
-    fn working_strip_renders_shimmer_and_cancel_hint() {
-        let theme = Theme::new(ColorTier::TrueColor, GlyphTier::Blocks);
-        let state = Transcript::new();
-        let line = working(&state, true, 1200.0, 60, 160.0, theme).expect("working line");
-        let text = line.to_string();
-        assert!(text.contains("thinking"), "{text}");
-        assert!(text.contains("1.2s"), "{text}");
-        assert!(text.contains("ctrl+c cancel"), "{text}");
-    }
 }

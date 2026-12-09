@@ -3,26 +3,43 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use indexmap::IndexMap;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
+use crate::client::{self, ApiError, DecisionProvider};
+use crate::error::{Error, Result};
+use crate::resources::{RunLimits, RunResourceOptions, RunResources, TokenUsage};
 use crate::run_context::{DecisionKind, DecisionPathEntry, PathChoice, RunContext};
-use crate::types::{
-    DecisionEventData, DecisionIdentity, DecisionOption, Error, JsonObject, Result, Usage,
-};
-use jev_sdk::{
-    CellChoice, Criteria, DecisionAlternative, DecisionProvider, DecisionSession, ResourceKind,
-    RunLimits, RunResourceOptions, RunResources, SessionOptions, Signal, WaveDecision, WaveFailure,
-    WaveQuestion, is_near_tie, wave_failure_kind,
-};
+use crate::signal::Signal;
+use crate::types::{DecisionEventData, DecisionIdentity, DecisionOption, Usage};
 
+const ROUNDING_STEP: f64 = 0.01;
+const MAX_DISTRIBUTION_DRIFT: f64 = 0.1;
+const MAX_ALTERNATIVES: usize = 4;
+pub const NEAR_TIE_GAP: f64 = 0.1;
+const NEAR_TIE_EPSILON: f64 = 1e-9;
+pub const MAX_WAVE_REQUEST_BYTES: usize = 24_000;
+const EVENT_TIMEOUT_MS: u64 = 5_000;
+
+pub type Criteria = IndexMap<String, String>;
+pub type JsonObject = Map<String, Value>;
 pub type State = JsonObject;
 pub type RetryState = fn(&State) -> State;
 pub type DecisionSink =
     Arc<dyn Fn(DecisionEventData) -> BoxFuture<'static, Result<()>> + Send + Sync>;
 pub type SkipHook = Arc<dyn Fn(String, String) -> BoxFuture<'static, Result<()>> + Send + Sync>;
 
-pub const MAX_WAVE_REQUEST_BYTES: usize = 24_000;
-const EVENT_TIMEOUT_MS: u64 = 5_000;
+#[derive(Clone, Debug, PartialEq)]
+pub struct DecisionAlternative {
+    pub label: String,
+    pub probability: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CellChoice {
+    pub choice: String,
+    pub score: f64,
+    pub probabilities: IndexMap<String, f64>,
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct WaveQuestionSpec {
@@ -31,7 +48,6 @@ pub struct WaveQuestionSpec {
     pub slot: Option<String>,
     pub kind: Option<DecisionKind>,
     pub identity: DecisionIdentity,
-    pub answer: Option<String>,
     pub answers: Option<IndexMap<String, String>>,
 }
 
@@ -44,12 +60,10 @@ pub struct WaveRequest {
     pub on_skip: Option<SkipHook>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WaveAnswer {
     pub choice: String,
     pub decision_id: Option<u64>,
-    pub alternatives: Vec<DecisionAlternative>,
-    pub near_tie: bool,
 }
 
 #[derive(Clone, Default)]
@@ -58,7 +72,6 @@ pub struct PathDecisionRequest {
     pub question_key: String,
     pub kind: Option<DecisionKind>,
     pub context: Option<RunContext>,
-    pub answer: Option<String>,
     pub answers: Option<IndexMap<String, String>>,
     pub identity: DecisionIdentity,
 }
@@ -66,7 +79,36 @@ pub struct PathDecisionRequest {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScoreResult {
     pub expected: f64,
-    pub probabilities: Vec<f64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WaveFailure {
+    Bisect,
+    Fatal,
+}
+
+struct Response {
+    model: String,
+    answers: JsonObject,
+    usage: TokenUsage,
+}
+
+struct ParsedChoice {
+    value: String,
+    model: String,
+    confidence: f64,
+    alternatives: Vec<DecisionAlternative>,
+}
+
+struct ParsedWaveChoice {
+    choice: String,
+    confidence: f64,
+    alternatives: Vec<DecisionAlternative>,
+}
+
+struct ParsedWave {
+    value: IndexMap<String, ParsedWaveChoice>,
+    model: String,
 }
 
 struct ByteCounter(usize);
@@ -88,10 +130,6 @@ pub fn json_bytes(value: &Value) -> usize {
     serde_json::to_writer(&mut counter, value).map_or(usize::MAX, |()| counter.0)
 }
 
-fn choice_question(instruction: &str, criteria: &Criteria) -> Value {
-    json!({ "type": "choice", "instructions": instruction, "criteria": criteria })
-}
-
 #[must_use]
 pub fn wave_request_bytes(state: &State, questions: &IndexMap<String, WaveQuestionSpec>) -> usize {
     let asked: JsonObject = questions
@@ -99,7 +137,7 @@ pub fn wave_request_bytes(state: &State, questions: &IndexMap<String, WaveQuesti
         .map(|(key, spec)| {
             (
                 key.clone(),
-                choice_question(&spec.instruction, &spec.criteria),
+                client::choice_question(&spec.instruction, &spec.criteria),
             )
         })
         .collect();
@@ -146,9 +184,201 @@ fn options(alternatives: &[DecisionAlternative]) -> Vec<DecisionOption> {
         .collect()
 }
 
+fn exact_keys(value: &JsonObject, allowed: &[&str], message: &str) -> Result<()> {
+    if value.len() != allowed.len() || value.keys().any(|key| !allowed.contains(&key.as_str())) {
+        return Err(Error::invalid(message));
+    }
+    Ok(())
+}
+
+fn unit(value: Option<&Value>, message: &str) -> Result<f64> {
+    match value.and_then(Value::as_f64) {
+        Some(number) if number.is_finite() && (0.0..=1.0).contains(&number) => Ok(number),
+        _ => Err(Error::invalid(message)),
+    }
+}
+
+fn count_float(count: usize) -> f64 {
+    u32::try_from(count).map_or(f64::from(u32::MAX), f64::from)
+}
+
+fn distribution(
+    value: Option<&Value>,
+    labels: &[&str],
+    message: &str,
+    item_message: &dyn Fn(&str) -> String,
+) -> Result<IndexMap<String, f64>> {
+    let Some(map) = value.and_then(Value::as_object) else {
+        return Err(Error::invalid(message));
+    };
+    if map.len() != labels.len() || map.keys().any(|key| !labels.contains(&key.as_str())) {
+        return Err(Error::invalid(message));
+    }
+    let mut probabilities = IndexMap::new();
+    let mut total = 0.0;
+    for label in labels {
+        let probability = unit(map.get(*label), &item_message(label))?;
+        probabilities.insert((*label).to_owned(), probability);
+        total += probability;
+    }
+    let tolerance =
+        (ROUNDING_STEP * count_float(labels.len()) / 2.0).min(MAX_DISTRIBUTION_DRIFT) + 1e-9;
+    if (total - 1.0).abs() > tolerance {
+        return Err(Error::invalid(message));
+    }
+    Ok(probabilities)
+}
+
+fn top_alternatives(
+    probabilities: &IndexMap<String, f64>,
+    rename: &dyn Fn(&str) -> String,
+) -> Vec<DecisionAlternative> {
+    let mut entries: Vec<(&String, &f64)> = probabilities.iter().collect();
+    entries.sort_by(|a, b| b.1.total_cmp(a.1));
+    entries
+        .into_iter()
+        .take(MAX_ALTERNATIVES)
+        .map(|(label, probability)| DecisionAlternative {
+            label: rename(label),
+            probability: *probability,
+        })
+        .collect()
+}
+
+#[must_use]
+pub fn is_near_tie(alternatives: &[DecisionAlternative], chosen: &str) -> bool {
+    let mut top = f64::NEG_INFINITY;
+    let mut second = f64::NEG_INFINITY;
+    let mut argmax: Option<&str> = None;
+    for alternative in alternatives {
+        if alternative.probability > top {
+            second = top;
+            top = alternative.probability;
+            argmax = Some(&alternative.label);
+        } else if alternative.probability > second {
+            second = alternative.probability;
+        }
+    }
+    let Some(argmax) = argmax else { return false };
+    if chosen != argmax {
+        return true;
+    }
+    if second == f64::NEG_INFINITY {
+        return false;
+    }
+    top - second <= NEAR_TIE_GAP + NEAR_TIE_EPSILON
+}
+
+fn wave_failure_kind(error: &Error) -> WaveFailure {
+    if matches!(
+        error,
+        Error::Decision {
+            bisectable: true,
+            ..
+        }
+    ) {
+        WaveFailure::Bisect
+    } else {
+        WaveFailure::Fatal
+    }
+}
+
+fn choice_answer<'a>(
+    answers: &'a JsonObject,
+    key: &str,
+    criteria: &Criteria,
+    message: &str,
+) -> Result<&'a JsonObject> {
+    let Some(answer) = answers.get(key).and_then(Value::as_object) else {
+        return Err(Error::invalid(message));
+    };
+    let valid = answer.get("type").and_then(Value::as_str) == Some("choice")
+        && answer
+            .get("choice")
+            .and_then(Value::as_str)
+            .is_some_and(|choice| criteria.contains_key(choice));
+    if !valid {
+        return Err(Error::invalid(message));
+    }
+    exact_keys(
+        answer,
+        &["type", "choice", "confidence", "probabilities"],
+        message,
+    )?;
+    Ok(answer)
+}
+
+fn check_choice_count(count: usize) -> Result<()> {
+    if !(2..=255).contains(&count) {
+        return Err(Error::failed("Choice requires 2-255 candidates."));
+    }
+    Ok(())
+}
+
+fn provider_failure(error: &ApiError) -> Error {
+    let message = error.to_string();
+    let bisectable = error.status() == Some(422)
+        || message
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| word == "422")
+        || message
+            .to_ascii_lowercase()
+            .contains("unprocessable entity");
+    Error::Decision {
+        message,
+        bisectable,
+    }
+}
+
+fn assert_answer_keys(answers: &JsonObject, expected: &[&str]) -> Result<()> {
+    exact_keys(
+        answers,
+        expected,
+        "Jev returned unexpected or missing answers.",
+    )
+}
+
+fn parse_response(response: Value) -> Result<Response> {
+    let metadata = "Jev returned invalid response metadata.";
+    let Value::Object(mut response) = response else {
+        return Err(Error::invalid(metadata));
+    };
+    let model = response
+        .get("model")
+        .and_then(Value::as_str)
+        .filter(|model| !model.is_empty())
+        .map(str::to_owned);
+    let (Some(model), Some(Value::Object(_)), Some(Value::Object(usage))) =
+        (model, response.get("answers"), response.get("usage"))
+    else {
+        return Err(Error::invalid(metadata));
+    };
+    exact_keys(&response, &["model", "answers", "usage"], metadata)?;
+    let usage_message = "Jev returned invalid usage metadata.";
+    exact_keys(usage, &["input_tokens", "output_tokens"], usage_message)?;
+    let (Some(input_tokens), Some(output_tokens)) = (
+        usage.get("input_tokens").and_then(Value::as_u64),
+        usage.get("output_tokens").and_then(Value::as_u64),
+    ) else {
+        return Err(Error::invalid(usage_message));
+    };
+    let Some(Value::Object(answers)) = response.remove("answers") else {
+        return Err(Error::invalid(metadata));
+    };
+    Ok(Response {
+        model,
+        answers,
+        usage: TokenUsage {
+            input_tokens,
+            output_tokens,
+        },
+    })
+}
+
 #[derive(Clone)]
 pub struct Decisions {
-    session: DecisionSession,
+    provider: Arc<dyn DecisionProvider>,
+    resources: RunResources,
     max_requests: u64,
     on_decision: Option<DecisionSink>,
     context: RunContext,
@@ -162,26 +392,19 @@ impl Decisions {
         signal: &Signal,
         concurrency: usize,
         context: RunContext,
-        initial: Option<RunLimits>,
+        initial_requests: Option<u64>,
     ) -> Self {
-        let resources = RunResourceOptions {
+        let resources = RunResources::new(RunResourceOptions {
             limits: Some(RunLimits {
                 decisions: max_requests,
-                ..RunLimits::default()
             }),
             signal: Some(signal.clone()),
             concurrency: Some(concurrency),
-            initial,
-            ..RunResourceOptions::default()
-        };
+            initial: initial_requests.map(|decisions| RunLimits { decisions }),
+        });
         Self {
-            session: DecisionSession::new(
-                provider,
-                SessionOptions {
-                    resources,
-                    ..SessionOptions::default()
-                },
-            ),
+            provider,
+            resources,
             max_requests,
             on_decision: None,
             context,
@@ -197,76 +420,16 @@ impl Decisions {
     }
 
     #[must_use]
-    pub fn public_session(&self, state: Arc<dyn Fn() -> State + Send + Sync>) -> DecisionSession {
-        let decisions = self.clone();
-        self.session.observe(Arc::new(move |result| {
-            let decisions = decisions.clone();
-            let state = Arc::clone(&state);
-            Box::pin(async move {
-                let mut event = DecisionEventData {
-                    model: result.model().to_owned(),
-                    ..DecisionEventData::default()
-                };
-                match result {
-                    jev_sdk::DecisionResult::Choice(result) => {
-                        event.identity = identity_of(&state());
-                        event.choice = Some(result.value);
-                        event.confidence = Some(result.confidence);
-                        event.options = Some(options(&result.alternatives));
-                    }
-                    jev_sdk::DecisionResult::Probability(result) => {
-                        event.identity = identity_of(&state());
-                        event.probability = Some(result.value);
-                    }
-                    jev_sdk::DecisionResult::Score(result) => {
-                        event.identity = identity_of(&state());
-                        event.choice = Some(crate::types::num(result.expected.round()).to_string());
-                        event.confidence = Some(result.confidence);
-                        event.options = Some(options(&result.alternatives));
-                    }
-                    jev_sdk::DecisionResult::ManyChoice(result) => {
-                        event.questions = Some(u64::try_from(result.questions).unwrap_or(u64::MAX));
-                    }
-                    jev_sdk::DecisionResult::Wave(result) => {
-                        event.identity = identity_of(&state());
-                        let wave = decisions.context.allocate_wave_id()?;
-                        for (slot, answer) in result.value {
-                            decisions
-                                .emit(DecisionEventData {
-                                    choice: Some(answer.choice),
-                                    confidence: Some(answer.confidence),
-                                    model: event.model.clone(),
-                                    options: Some(options(&answer.alternatives)),
-                                    identity: event.identity.merge(&DecisionIdentity::slot(slot)),
-                                    wave: Some(wave),
-                                    ..DecisionEventData::default()
-                                })
-                                .await?;
-                        }
-                        return Ok(());
-                    }
-                }
-                decisions.emit(event).await
-            })
-        }))
-    }
-
-    #[must_use]
     pub fn fork(&self, signal: &Signal) -> Self {
         Self {
-            session: self.session.fork(Some(signal)),
+            resources: self.resources.fork(Some(signal)),
             ..self.clone()
         }
     }
 
     #[must_use]
     pub fn signal(&self) -> &Signal {
-        self.session.signal()
-    }
-
-    #[must_use]
-    pub fn resources(&self) -> &RunResources {
-        self.session.resources()
+        self.resources.signal()
     }
 
     #[must_use]
@@ -276,7 +439,7 @@ impl Decisions {
 
     #[must_use]
     pub fn requests(&self) -> u64 {
-        self.resources().snapshot().used.decisions
+        self.resources.snapshot().decisions
     }
 
     #[must_use]
@@ -286,7 +449,7 @@ impl Decisions {
 
     #[must_use]
     pub fn usage(&self) -> Usage {
-        let usage = self.resources().snapshot().usage;
+        let usage = self.resources.snapshot().usage;
         Usage {
             input_tokens: usage.input_tokens,
             output_tokens: usage.output_tokens,
@@ -294,19 +457,43 @@ impl Decisions {
     }
 
     pub fn throw_if_aborted(&self) -> Result<()> {
-        self.resources().throw_if_aborted()
+        self.resources.throw_if_aborted()
+    }
+
+    pub(crate) async fn race<T>(&self, operation: impl Future<Output = Result<T>>) -> Result<T> {
+        self.resources.race(operation).await
     }
 
     pub fn assert_request_budget(&self, count: u64) -> Result<()> {
-        self.resources()
-            .assert_available(ResourceKind::Decisions, count)
-            .map_err(|error| {
-                if error.is_limit() {
-                    error.with_message(format!("Request budget exhausted ({}).", self.max_requests))
-                } else {
-                    error
-                }
+        self.resources.assert_available(count).map_err(|error| {
+            if error.is_limit() {
+                error.with_message(format!("Request budget exhausted ({}).", self.max_requests))
+            } else {
+                error
+            }
+        })
+    }
+
+    async fn ask(&self, state: &State, questions: JsonObject) -> Result<Response> {
+        let input = Value::Object(state.clone());
+        let questions = Value::Object(questions);
+        let provider = Arc::clone(&self.provider);
+        let resources = &self.resources;
+        resources
+            .execute(|signal| async move {
+                let response = match provider.decide(&input, &questions, &signal).await {
+                    Ok(response) => response,
+                    Err(error) => {
+                        resources.throw_if_aborted()?;
+                        return Err(provider_failure(&error));
+                    }
+                };
+                resources.throw_if_aborted()?;
+                let parsed = parse_response(response)?;
+                resources.add_usage(parsed.usage);
+                Ok(parsed)
             })
+            .await
     }
 
     async fn emit(&self, data: DecisionEventData) -> Result<()> {
@@ -314,7 +501,7 @@ impl Decisions {
             return Ok(());
         };
         let pending = sink(data);
-        self.resources()
+        self.resources
             .race(async move {
                 tokio::time::timeout(Duration::from_millis(EVENT_TIMEOUT_MS), pending)
                     .await
@@ -346,6 +533,58 @@ impl Decisions {
         }
     }
 
+    async fn ask_choice(
+        &self,
+        state: &State,
+        instructions: &str,
+        criteria: &Criteria,
+    ) -> Result<ParsedChoice> {
+        check_choice_count(criteria.len())?;
+        let mut questions = Map::new();
+        questions.insert(
+            "selection".to_owned(),
+            client::choice_question(instructions, criteria),
+        );
+        let response = self.ask(state, questions).await?;
+        assert_answer_keys(&response.answers, &["selection"])?;
+        let message = "Jev returned an invalid choice answer.";
+        let Some(answer) = response.answers.get("selection").and_then(Value::as_object) else {
+            return Err(Error::invalid(message));
+        };
+        let Some(choice) = answer
+            .get("choice")
+            .and_then(Value::as_str)
+            .filter(|_| answer.get("type").and_then(Value::as_str) == Some("choice"))
+        else {
+            return Err(Error::invalid(message));
+        };
+        exact_keys(
+            answer,
+            &["type", "choice", "confidence", "probabilities"],
+            message,
+        )?;
+        if !criteria.contains_key(choice) {
+            return Err(Error::invalid(format!(
+                "Jev returned an unavailable choice: {choice}"
+            )));
+        }
+        let labels: Vec<&str> = criteria.keys().map(String::as_str).collect();
+        let distribution_message = "Jev returned an invalid choice distribution.";
+        let probabilities = distribution(
+            answer.get("probabilities"),
+            &labels,
+            distribution_message,
+            &|_| distribution_message.to_owned(),
+        )?;
+        let confidence = unit(answer.get("confidence"), "Jev returned invalid confidence.")?;
+        Ok(ParsedChoice {
+            value: choice.to_owned(),
+            model: response.model,
+            confidence,
+            alternatives: top_alternatives(&probabilities, &str::to_owned),
+        })
+    }
+
     pub async fn choose(
         &self,
         state: &State,
@@ -363,14 +602,11 @@ impl Decisions {
         retry: Option<RetryState>,
     ) -> Result<String> {
         self.with_token_recovery(state, retry, |candidate| async move {
-            let result = self
-                .session
-                .choose(&candidate, instructions, criteria)
-                .await?;
+            let result = self.ask_choice(&candidate, instructions, criteria).await?;
             self.emit(DecisionEventData {
                 choice: Some(result.value.clone()),
                 confidence: Some(result.confidence),
-                model: result.model.clone(),
+                model: result.model,
                 options: Some(options(&result.alternatives)),
                 identity: identity_of(&candidate),
                 ..DecisionEventData::default()
@@ -388,15 +624,29 @@ impl Decisions {
         retry: Option<RetryState>,
     ) -> Result<f64> {
         self.with_token_recovery(state, retry, |candidate| async move {
-            let result = self.session.probability(&candidate, instructions).await?;
+            let mut questions = Map::new();
+            questions.insert("verdict".to_owned(), client::noul_question(instructions));
+            let response = self.ask(&candidate, questions).await?;
+            assert_answer_keys(&response.answers, &["verdict"])?;
+            let message = "Jev returned an invalid noul answer.";
+            let Some(answer) = response
+                .answers
+                .get("verdict")
+                .and_then(Value::as_object)
+                .filter(|answer| answer.get("type").and_then(Value::as_str) == Some("noul"))
+            else {
+                return Err(Error::invalid(message));
+            };
+            exact_keys(answer, &["type", "noul"], message)?;
+            let value = unit(answer.get("noul"), "Jev returned an invalid noul.")?;
             self.emit(DecisionEventData {
-                probability: Some(result.value),
-                model: result.model.clone(),
+                probability: Some(value),
+                model: response.model,
                 identity: identity_of(&candidate),
                 ..DecisionEventData::default()
             })
             .await?;
-            Ok(result.value)
+            Ok(value)
         })
         .await
     }
@@ -409,22 +659,134 @@ impl Decisions {
         retry: Option<RetryState>,
     ) -> Result<ScoreResult> {
         self.with_token_recovery(state, retry, |candidate| async move {
-            let result = self.session.score(&candidate, instructions, levels).await?;
+            if levels.len() < 2 {
+                return Err(Error::failed("Score requires at least 2 levels."));
+            }
+            let mut questions = Map::new();
+            questions.insert(
+                "rating".to_owned(),
+                client::score_question(instructions, levels),
+            );
+            let response = self.ask(&candidate, questions).await?;
+            assert_answer_keys(&response.answers, &["rating"])?;
+            let Some(answer) = response
+                .answers
+                .get("rating")
+                .and_then(Value::as_object)
+                .filter(|answer| answer.get("type").and_then(Value::as_str) == Some("score"))
+            else {
+                return Err(Error::invalid("Jev returned an invalid score answer."));
+            };
+            exact_keys(
+                answer,
+                &["type", "score", "confidence", "legend", "probabilities"],
+                "Jev returned an invalid score answer.",
+            )?;
+            let labels: Vec<String> = (0..levels.len()).map(|index| index.to_string()).collect();
+            let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+            let legend_message = "Jev returned an invalid score legend.";
+            let Some(legend) = answer.get("legend").and_then(Value::as_object) else {
+                return Err(Error::invalid(legend_message));
+            };
+            exact_keys(legend, &label_refs, legend_message)?;
+            for (index, level) in levels.iter().enumerate() {
+                if legend.get(&index.to_string()).and_then(Value::as_str) != Some(level.as_str()) {
+                    return Err(Error::invalid(legend_message));
+                }
+            }
+            let distribution_message = "Jev returned an invalid score distribution.";
+            let dist = distribution(
+                answer.get("probabilities"),
+                &label_refs,
+                distribution_message,
+                &|_| distribution_message.to_owned(),
+            )?;
+            let expected: f64 = labels
+                .iter()
+                .enumerate()
+                .map(|(index, label)| {
+                    dist.get(label).copied().unwrap_or_default() * count_float(index)
+                })
+                .sum();
+            let max = count_float(levels.len() - 1);
+            match answer.get("score").and_then(Value::as_f64) {
+                Some(score) if score.is_finite() && (0.0..=max).contains(&score) => {}
+                _ => return Err(Error::invalid("Jev returned an invalid score.")),
+            }
+            let confidence = unit(answer.get("confidence"), "Jev returned invalid confidence.")?;
+            let alternatives = top_alternatives(&dist, &|key| {
+                key.parse::<usize>()
+                    .ok()
+                    .and_then(|index| levels.get(index))
+                    .cloned()
+                    .unwrap_or_default()
+            });
             self.emit(DecisionEventData {
-                choice: Some(crate::types::num(result.expected.round()).to_string()),
-                confidence: Some(result.confidence),
-                model: result.model.clone(),
-                options: Some(options(&result.alternatives)),
+                choice: Some(crate::types::num(expected.round()).to_string()),
+                confidence: Some(confidence),
+                model: response.model,
+                options: Some(options(&alternatives)),
                 identity: identity_of(&candidate),
                 ..DecisionEventData::default()
             })
             .await?;
-            Ok(ScoreResult {
-                expected: result.expected,
-                probabilities: result.probabilities,
-            })
+            Ok(ScoreResult { expected })
         })
         .await
+    }
+
+    async fn ask_many(
+        &self,
+        state: &State,
+        instructions: &IndexMap<String, String>,
+        criteria: &Criteria,
+    ) -> Result<(IndexMap<String, CellChoice>, String, usize)> {
+        if instructions.is_empty() {
+            return Err(Error::failed("choose_many requires at least one question."));
+        }
+        check_choice_count(criteria.len())?;
+        let questions: JsonObject = instructions
+            .iter()
+            .map(|(key, text)| (key.clone(), client::choice_question(text, criteria)))
+            .collect();
+        let response = self.ask(state, questions).await?;
+        let keys: Vec<&str> = instructions.keys().map(String::as_str).collect();
+        assert_answer_keys(&response.answers, &keys)?;
+        let labels: Vec<&str> = criteria.keys().map(String::as_str).collect();
+        let mut value = IndexMap::new();
+        for key in &keys {
+            let message = format!("Jev returned an invalid or missing cell choice: {key}");
+            let answer = choice_answer(&response.answers, key, criteria, &message)?;
+            let choice = answer
+                .get("choice")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let probabilities = distribution(
+                answer.get("probabilities"),
+                &labels,
+                &format!("Jev returned an invalid character distribution: {key}"),
+                &|label| {
+                    format!(
+                        "Jev returned an invalid or missing character probability: {key}.{label}"
+                    )
+                },
+            )?;
+            unit(
+                answer.get("confidence"),
+                &format!("Jev returned invalid confidence for: {key}"),
+            )?;
+            let score = probabilities.get(&choice).copied().unwrap_or_default();
+            value.insert(
+                (*key).to_owned(),
+                CellChoice {
+                    choice,
+                    score,
+                    probabilities,
+                },
+            );
+        }
+        Ok((value, response.model, keys.len()))
     }
 
     pub fn choose_many<'a>(
@@ -434,19 +796,15 @@ impl Decisions {
         criteria: &'a Criteria,
     ) -> BoxFuture<'a, Result<IndexMap<String, CellChoice>>> {
         Box::pin(async move {
-            match self
-                .session
-                .choose_many(state, &instructions, criteria)
-                .await
-            {
-                Ok(result) => {
+            match self.ask_many(state, &instructions, criteria).await {
+                Ok((value, model, questions)) => {
                     self.emit(DecisionEventData {
-                        questions: Some(u64::try_from(result.questions).unwrap_or(u64::MAX)),
-                        model: result.model.clone(),
+                        questions: Some(u64::try_from(questions).unwrap_or(u64::MAX)),
+                        model,
                         ..DecisionEventData::default()
                     })
                     .await?;
-                    Ok(result.value)
+                    Ok(value)
                 }
                 Err(error) if error.is_max_tokens() && instructions.len() >= 2 => {
                     self.throw_if_aborted()?;
@@ -475,17 +833,14 @@ impl Decisions {
         request: &PathDecisionRequest,
     ) -> Result<PathChoice> {
         let context = request.context.as_ref().unwrap_or(&self.context);
-        let result = self.session.choose(state, instructions, criteria).await?;
-        let alternatives = result.alternatives.clone();
-        let near_tie = is_near_tie(&alternatives, &result.value);
+        let result = self.ask_choice(state, instructions, criteria).await?;
+        let near_tie = is_near_tie(&result.alternatives, &result.value);
         let decision_id = context.allocate_decision_id()?;
         let identity = identity_of(state).merge(&request.identity);
-        let answer = request.answer.clone().or_else(|| {
-            request
-                .answers
-                .as_ref()
-                .and_then(|answers| answers.get(&result.value).cloned())
-        });
+        let answer = request
+            .answers
+            .as_ref()
+            .and_then(|answers| answers.get(&result.value).cloned());
         context.record_decision(
             &request.scope,
             DecisionPathEntry {
@@ -493,7 +848,7 @@ impl Decisions {
                 question_key: request.question_key.clone(),
                 identity: identity.clone(),
                 chosen: result.value.clone(),
-                alternatives: alternatives.clone(),
+                alternatives: result.alternatives.clone(),
                 near_tie,
                 kind: request.kind.unwrap_or(DecisionKind::Structural),
                 answer,
@@ -503,8 +858,8 @@ impl Decisions {
         self.emit(DecisionEventData {
             choice: Some(result.value.clone()),
             confidence: Some(result.confidence),
-            model: result.model.clone(),
-            options: Some(options(&alternatives)),
+            model: result.model,
+            options: Some(options(&result.alternatives)),
             decision_id: Some(decision_id),
             near_tie: Some(near_tie),
             identity,
@@ -514,8 +869,67 @@ impl Decisions {
         Ok(PathChoice {
             choice: result.value,
             decision_id,
-            alternatives,
-            near_tie,
+        })
+    }
+
+    async fn ask_wave(
+        &self,
+        state: &State,
+        questions: &[(String, WaveQuestionSpec)],
+    ) -> Result<ParsedWave> {
+        if questions.is_empty() {
+            return Err(Error::failed("choose_wave requires at least one question."));
+        }
+        for (_, spec) in questions {
+            check_choice_count(spec.criteria.len())?;
+        }
+        let asked: JsonObject = questions
+            .iter()
+            .map(|(key, spec)| {
+                (
+                    key.clone(),
+                    client::choice_question(&spec.instruction, &spec.criteria),
+                )
+            })
+            .collect();
+        let response = self.ask(state, asked).await?;
+        let keys: Vec<&str> = questions.iter().map(|(key, _)| key.as_str()).collect();
+        assert_answer_keys(&response.answers, &keys)?;
+        let mut value = IndexMap::new();
+        for (key, spec) in questions {
+            let message = format!("Jev returned an invalid or missing wave choice: {key}");
+            let answer = choice_answer(&response.answers, key, &spec.criteria, &message)?;
+            let choice = answer
+                .get("choice")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let labels: Vec<&str> = spec.criteria.keys().map(String::as_str).collect();
+            let probabilities = distribution(
+                answer.get("probabilities"),
+                &labels,
+                &format!("Jev returned an invalid wave distribution: {key}"),
+                &|label| {
+                    format!("Jev returned an invalid or missing wave probability: {key}.{label}")
+                },
+            )?;
+            let confidence = unit(
+                answer.get("confidence"),
+                &format!("Jev returned invalid confidence for: {key}"),
+            )?;
+            let alternatives = top_alternatives(&probabilities, &str::to_owned);
+            value.insert(
+                key.clone(),
+                ParsedWaveChoice {
+                    choice,
+                    confidence,
+                    alternatives,
+                },
+            );
+        }
+        Ok(ParsedWave {
+            value,
+            model: response.model,
         })
     }
 
@@ -544,11 +958,6 @@ impl Decisions {
                     WaveAnswer {
                         choice: first.clone(),
                         decision_id: None,
-                        alternatives: vec![DecisionAlternative {
-                            label: first.clone(),
-                            probability: 1.0,
-                        }],
-                        near_tie: false,
                     },
                 );
                 continue;
@@ -592,19 +1001,7 @@ impl Decisions {
             };
             self.assert_request_budget(wave_worst_case(part.len()))?;
             let wave_id = context.allocate_wave_id()?;
-            let asked: IndexMap<String, WaveQuestion> = part
-                .iter()
-                .map(|(key, spec)| {
-                    (
-                        key.clone(),
-                        WaveQuestion {
-                            instruction: spec.instruction.clone(),
-                            criteria: spec.criteria.clone(),
-                        },
-                    )
-                })
-                .collect();
-            let result = match self.attempt_wave(state, &asked, request).await {
+            let result = match self.attempt_wave(state, &part, request).await {
                 Ok(result) => result,
                 Err(error) if wave_failure_kind(&error) == WaveFailure::Bisect => {
                     if part.len() > 1 {
@@ -651,11 +1048,10 @@ impl Decisions {
                     .merge(&spec.identity.merge(&DecisionIdentity::slot(slot.clone())));
                 let near_tie = is_near_tie(&cell.alternatives, &cell.choice);
                 let decision_id = context.allocate_decision_id()?;
-                let answer = spec.answer.clone().or_else(|| {
-                    spec.answers
-                        .as_ref()
-                        .and_then(|answers| answers.get(&cell.choice).cloned())
-                });
+                let answer = spec
+                    .answers
+                    .as_ref()
+                    .and_then(|answers| answers.get(&cell.choice).cloned());
                 context.record_decision(
                     &request.scope,
                     DecisionPathEntry {
@@ -678,8 +1074,6 @@ impl Decisions {
                     WaveAnswer {
                         choice: cell.choice.clone(),
                         decision_id: Some(decision_id),
-                        alternatives: cell.alternatives.clone(),
-                        near_tie,
                     },
                 );
                 self.emit(DecisionEventData {
@@ -702,14 +1096,14 @@ impl Decisions {
     async fn attempt_wave(
         &self,
         state: &State,
-        questions: &IndexMap<String, WaveQuestion>,
+        questions: &[(String, WaveQuestionSpec)],
         request: &WaveRequest,
-    ) -> Result<WaveDecision> {
-        match self.session.choose_wave(state, questions).await {
+    ) -> Result<ParsedWave> {
+        match self.ask_wave(state, questions).await {
             Err(error) if error.is_max_tokens() => match request.retry_state {
                 Some(build) => {
                     self.throw_if_aborted()?;
-                    self.session.choose_wave(&build(state), questions).await
+                    self.ask_wave(&build(state), questions).await
                 }
                 None => Err(error),
             },
@@ -740,7 +1134,6 @@ impl Decisions {
                     question_key: slot.clone(),
                     kind: spec.kind.or(request.kind),
                     context: Some(context.clone()),
-                    answer: spec.answer.clone(),
                     answers: spec.answers.clone(),
                     identity: spec.identity.merge(&DecisionIdentity::slot(slot)),
                 },
@@ -749,8 +1142,6 @@ impl Decisions {
         Ok(WaveAnswer {
             choice: choice.choice,
             decision_id: Some(choice.decision_id),
-            alternatives: choice.alternatives,
-            near_tie: choice.near_tie,
         })
     }
 }
@@ -764,9 +1155,9 @@ fn split_wave(
     let mut current: Vec<(String, WaveQuestionSpec)> = Vec::new();
     let mut bytes = framing;
     for (key, spec) in part {
-        let entry =
-            json_bytes(&json!({ key.clone(): choice_question(&spec.instruction, &spec.criteria) }))
-                - 2;
+        let entry = json_bytes(
+            &json!({ key.clone(): client::choice_question(&spec.instruction, &spec.criteria) }),
+        ) - 2;
         if !current.is_empty() && bytes + entry + 1 > MAX_WAVE_REQUEST_BYTES {
             chunks.push(std::mem::take(&mut current));
             bytes = framing;
@@ -787,9 +1178,19 @@ fn split_wave(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use jev_sdk::testing::{ScriptedProvider, choice_answer, criteria, response};
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
+
+    use indexmap::IndexMap;
+    use serde_json::json;
+
+    use super::{
+        DecisionAlternative, Decisions, State, WaveQuestionSpec, WaveRequest, is_near_tie,
+    };
+    use crate::client::ApiError;
+    use crate::run_context::RunContext;
+    use crate::signal::Signal;
+    use crate::testing::{ScriptedProvider, choice_answer, criteria, response};
+    use crate::types::DecisionEventData;
 
     fn decisions(
         provider: Arc<ScriptedProvider>,
@@ -822,10 +1223,9 @@ mod tests {
                 .map(|map| map.keys().collect())
                 .unwrap_or_default();
             if keys.len() > 1 {
-                return Err(jev_sdk::ApiError::Status {
+                return Err(ApiError::Status {
                     status: 422,
                     message: "422 too many".into(),
-                    request_id: None,
                 });
             }
             if questions.get("selection").is_some() {
@@ -895,112 +1295,55 @@ mod tests {
         assert_eq!(decisions.requests(), 1);
     }
 
-    #[test]
-    fn wave_worst_case_adds_the_bisection_depth() {
-        assert_eq!(wave_worst_case(1), 1);
-        assert_eq!(wave_worst_case(4), 6);
-        assert_eq!(wave_worst_case(5), 8);
-    }
-
     #[tokio::test]
-    async fn public_session_preserves_scalar_events_and_shared_accounting() {
-        let provider = ScriptedProvider::new(vec![
-            response(json!({"verdict": jev_sdk::testing::noul_answer(0.7)})),
-            response(
-                json!({"rating": jev_sdk::testing::score_answer(&["low", "high"], &[0.2, 0.8])}),
-            ),
-        ]);
-        let (decisions, events) = decisions(provider);
-        let state: State = serde_json::from_value(
-            json!({"generation": {"field": "command", "phase": "bash_ast", "slot": "program"}}),
-        )
-        .unwrap();
-        let observed = state.clone();
-        let session = decisions.public_session(Arc::new(move || observed.clone()));
-        session.probability(&state, "likely").await.unwrap();
-        session
-            .score(&state, "rate", &["low".into(), "high".into()])
-            .await
-            .unwrap();
-        assert_eq!(decisions.requests(), 2);
-        let events = events.lock().unwrap();
-        assert_eq!(events.len(), 2);
-        assert_eq!(events[0].probability, Some(0.7));
-        assert_eq!(events[0].identity.slot.as_deref(), Some("program"));
-        assert_eq!(events[1].choice.as_deref(), Some("1"));
-        assert!(events[1].options.is_some());
-    }
-
-    #[tokio::test]
-    async fn public_session_many_choice_emits_questions_without_reading_identity() {
-        let answer = choice_answer("a", &[("a", 1.0), ("b", 0.0)]);
-        let provider = ScriptedProvider::new(vec![response(
-            json!({"first": answer.clone(), "second": answer}),
+    async fn choice_rejects_missing_extra_and_non_normalized_distributions() {
+        let cases = [
+            json!({ "selection": choice_answer("a", &[("a", 1.0)]) }),
+            json!({ "selection": choice_answer("a", &[("a", 0.5), ("b", 0.2), ("c", 0.3)]) }),
+            json!({ "selection": choice_answer("a", &[("a", 0.5), ("b", 0.1)]) }),
+            json!({ "selection": choice_answer("z", &[("a", 0.5), ("b", 0.5)]) }),
+            json!({ "selection": choice_answer("a", &[("a", 0.5), ("b", 0.5)]), "extra": {} }),
+        ];
+        for case in cases {
+            let provider = ScriptedProvider::new(vec![response(case)]);
+            let (decisions, _) = decisions(provider);
+            let error = decisions
+                .choose(&State::new(), "pick", &criteria(&[("a", "A"), ("b", "B")]))
+                .await
+                .unwrap_err();
+            assert!(error.is_decision(), "{error}");
+        }
+        let drift = ScriptedProvider::new(vec![response(
+            json!({ "selection": choice_answer("a", &[("a", 0.33), ("b", 0.33), ("c", 0.33)]) }),
         )]);
-        let (decisions, events) = decisions(provider);
-        let session =
-            decisions.public_session(Arc::new(|| panic!("many-choice must not read identity")));
-        let instructions = IndexMap::from([
-            ("first".into(), "choose first".into()),
-            ("second".into(), "choose second".into()),
-        ]);
-        session
-            .choose_many(
+        let (decisions, _) = decisions(drift);
+        decisions
+            .choose(
                 &State::new(),
-                &instructions,
-                &criteria(&[("a", "A"), ("b", "B")]),
+                "pick",
+                &criteria(&[("a", "A"), ("b", "B"), ("c", "C")]),
             )
             .await
             .unwrap();
-        assert_eq!(decisions.requests(), 1);
-        let events = events.lock().unwrap();
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].questions, Some(2));
-        assert_eq!(events[0].model, "jev-test");
-        assert_eq!(events[0].identity, DecisionIdentity::default());
     }
 
-    #[tokio::test]
-    async fn public_session_wave_emits_one_event_per_slot_with_one_wave_id() {
-        let answer = choice_answer("a", &[("a", 1.0), ("b", 0.0)]);
-        let provider = ScriptedProvider::new(vec![response(
-            json!({"first": answer.clone(), "second": answer}),
-        )]);
-        let (decisions, events) = decisions(provider);
-        let state: State = serde_json::from_value(
-            json!({"generation": {"field": "command", "phase": "bash_ast", "slot": "program"}}),
-        )
-        .unwrap();
-        let observed = state.clone();
-        let session = decisions.public_session(Arc::new(move || observed.clone()));
-        let criteria = criteria(&[("a", "A"), ("b", "B")]);
-        let questions = ["first", "second"]
-            .into_iter()
-            .map(|slot| {
-                (
-                    slot.into(),
-                    WaveQuestion {
-                        instruction: format!("choose {slot}"),
-                        criteria: criteria.clone(),
-                    },
-                )
-            })
-            .collect();
-        session.choose_wave(&state, &questions).await.unwrap();
-        assert_eq!(decisions.requests(), 1);
-        let events = events.lock().unwrap();
-        assert_eq!(events.len(), 2);
-        assert_eq!(events[0].wave, events[1].wave);
-        assert!(events[0].wave.is_some());
-        assert_eq!(events[0].identity.slot.as_deref(), Some("first"));
-        assert_eq!(events[1].identity.slot.as_deref(), Some("second"));
-        assert!(
-            events
-                .iter()
-                .all(|event| event.choice.as_deref() == Some("a")
-                    && event.confidence == Some(0.9)
-                    && event.options.is_some()
-                    && event.identity.field.as_deref() == Some("command"))
-        );
+    #[test]
+    fn near_tie_uses_the_inclusive_gap_and_argmax_deviation() {
+        let alternatives = |a: f64, b: f64| {
+            vec![
+                DecisionAlternative {
+                    label: "a".into(),
+                    probability: a,
+                },
+                DecisionAlternative {
+                    label: "b".into(),
+                    probability: b,
+                },
+            ]
+        };
+        assert!(is_near_tie(&alternatives(0.55, 0.45), "a"));
+        assert!(!is_near_tie(&alternatives(0.6, 0.4), "a"));
+        assert!(is_near_tie(&alternatives(0.9, 0.1), "b"));
+        assert!(!is_near_tie(&[], "a"));
     }
 }

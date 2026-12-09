@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/jev-sdk", "crates/jev-core", "crates/jev-tui", "crates/jev-code"]
+members = ["crates/jev-core", "crates/jev-tui", "crates/jev-code"]
 resolver = "3"
 
 [workspace.package]

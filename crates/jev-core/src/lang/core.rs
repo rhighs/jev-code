@@ -2,15 +2,16 @@ use std::collections::HashSet;
 
 use futures_util::future::BoxFuture;
 use indexmap::IndexMap;
-use jev_sdk::{Criteria, Error, Result, Signal};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::decision_context::{AstStateInput, PENDING, ast_decision_state};
-use crate::decisions::{Decisions, State};
+use crate::decisions::{Criteria, Decisions, State};
+use crate::error::{Error, Result};
 use crate::generation::{GenerateOptions, TextUpdate};
 use crate::grid::{MAX_GRID_REQUEST_BYTES, compact_context, grid_cursor};
 use crate::pattern::Pattern;
+use crate::signal::Signal;
 use crate::types::{AstProgress, Decoder, TextChange, TextProgress};
 use crate::vocab;
 
@@ -1557,7 +1558,11 @@ pub fn has_hole(expr: &Expr) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::collections::HashSet;
+
+    use serde_json::json;
+
+    use super::{banned_productions, vocabulary};
 
     #[test]
     fn vocabulary_and_retry_bans_follow_the_task() {
@@ -1580,20 +1585,5 @@ mod tests {
             ])
             .is_empty()
         );
-    }
-
-    #[test]
-    fn expressions_preserve_types_grouping_and_holes() {
-        let expr: Expr = serde_json::from_value(json!({ "kind": "binary", "op": "mul", "left": { "kind": "binary", "op": "add", "left": { "kind": "number", "value": 1 }, "right": { "kind": "number", "value": -2 } }, "right": { "kind": "hole" } })).unwrap();
-        assert_eq!(type_of(&expr, &IndexMap::new()), ValueType::Number);
-        assert!(has_hole(&expr));
-        assert_eq!(
-            expr_renderer(
-                &expr,
-                &ExprSyntax::new(|items| format!("[{}]", items.join(", ")))
-            ),
-            "(1 + (-2)) * __jev_pending__"
-        );
-        assert_eq!(escape_double_quoted("a\n\"b"), "\"a\\n\\\"b\"");
     }
 }

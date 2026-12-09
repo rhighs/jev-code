@@ -1,14 +1,12 @@
 use std::fmt::Write;
 
 use indexmap::IndexSet;
-use serde::Serialize;
 use serde_json::Value;
 
-use crate::types::{RunStatus, ToolRecord, text_of};
+use crate::types::{ToolRecord, text_of};
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RunSummary {
-    pub status: RunStatus,
     pub reason: String,
     pub facts: Vec<String>,
     pub omitted: usize,
@@ -79,7 +77,7 @@ pub fn completion_summary(records: &[ToolRecord]) -> String {
 }
 
 #[must_use]
-pub fn run_summary(status: RunStatus, summary: &str, records: &[ToolRecord]) -> RunSummary {
+pub fn run_summary(summary: &str, records: &[ToolRecord]) -> RunSummary {
     let facts = summary_facts(records);
     let stated = completion_summary(records);
     let reason = summary
@@ -87,7 +85,6 @@ pub fn run_summary(status: RunStatus, summary: &str, records: &[ToolRecord]) -> 
         .map_or_else(|| summary.to_owned(), |rest| rest.trim().to_owned());
     let omitted = facts.len().saturating_sub(12);
     RunSummary {
-        status,
         reason,
         facts: facts.into_iter().take(12).collect(),
         omitted,
@@ -96,9 +93,10 @@ pub fn run_summary(status: RunStatus, summary: &str, records: &[ToolRecord]) -> 
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use serde_json::{Value, json};
 
-    use super::*;
+    use super::{completion_summary, run_summary, summary_facts};
+    use crate::types::ToolRecord;
 
     fn record(tool: &str, args: Value, ok: bool, data: Value) -> Option<ToolRecord> {
         serde_json::from_value(json!({ "turn": 1, "tool": tool, "args": args, "result": { "ok": ok, "output": "out", "data": data } })).ok()
@@ -134,11 +132,7 @@ mod tests {
             completion_summary(&[]),
             "Jev reported completion; no external tool actions were performed."
         );
-        let summary = run_summary(
-            RunStatus::Completed,
-            "Wrote a.py.\nBash exited with code 0.\nAll good.",
-            &records,
-        );
+        let summary = run_summary("Wrote a.py.\nBash exited with code 0.\nAll good.", &records);
         assert_eq!(summary.reason, "All good.");
         assert_eq!(summary.omitted, 0);
     }

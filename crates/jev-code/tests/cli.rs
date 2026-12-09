@@ -143,8 +143,16 @@ fn prompt_files_stdin_and_conflicts_are_checked_before_the_key()
 #[test]
 fn replay_plain_does_not_need_a_key() -> Result<(), Box<dyn std::error::Error>> {
     let root = tempfile::tempdir()?;
-    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../jev-core/tests/fixtures/events-baseline.jsonl");
+    let fixture = root.path().join("run.jsonl");
+    std::fs::write(
+        &fixture,
+        concat!(
+            r#"{"type":"start","runId":"<run>","timestamp":"<ts>","elapsedMs":0,"turn":0,"data":{"schema":1,"prompt":"Write hello into hello.txt and print it.","workspace":"<ws>","decoder":"dynamic","limits":{"turns":50,"requests":512},"journal":null}}"#,
+            "\n",
+            r#"{"type":"end","runId":"<run>","timestamp":"<ts>","elapsedMs":0,"turn":1,"data":{"status":"completed","summary":"Wrote hello.txt.","modelSummary":null,"turns":1,"requests":1,"usage":{"inputTokens":10,"outputTokens":5},"startedAt":"<ts>","endedAt":"<ts>","durationMs":0}}"#,
+            "\n",
+        ),
+    )?;
     let output = isolated(root.path())
         .arg("replay")
         .arg(&fixture)

@@ -1,25 +1,25 @@
 use std::fmt;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
+use crate::decisions::Criteria;
 use crate::signal::Signal;
 
-pub const VERSION: &str = "0.6.0";
 pub const DEFAULT_BASE_URL: &str = "https://api.typesafe.ai";
-pub const DEFAULT_MODEL: &str = "jev-latest";
+const DEFAULT_MODEL: &str = "jev-latest";
 const MAX_RAW_BODY_IN_MESSAGE: usize = 200;
+const MAX_RETRIES: u32 = 2;
+const BACKOFF_INITIAL_MS: u64 = 500;
+const BACKOFF_MAX_MS: u64 = 5_000;
+const MAX_RETRY_AFTER_MS: u64 = 60_000;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ApiError {
     Config(String),
-    Status {
-        status: u16,
-        message: String,
-        request_id: Option<String>,
-    },
+    Status { status: u16, message: String },
     Connection(String),
     Timeout(u64),
     Aborted,
@@ -35,8 +35,8 @@ impl ApiError {
     }
 }
 
-impl std::fmt::Display for ApiError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl fmt::Display for ApiError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Config(message) | Self::Status { message, .. } | Self::Connection(message) => {
                 f.write_str(message)
@@ -58,34 +58,12 @@ pub trait DecisionProvider: Send + Sync {
     ) -> BoxFuture<'a, Result<Value, ApiError>>;
 }
 
-#[derive(Clone, Debug)]
-pub struct RetryPolicy {
-    pub max_retries: u32,
-    pub backoff_initial_ms: u64,
-    pub backoff_max_ms: u64,
-    pub backoff_jitter: f64,
-    pub max_retry_after_ms: u64,
-}
-
-impl Default for RetryPolicy {
-    fn default() -> Self {
-        Self {
-            max_retries: 2,
-            backoff_initial_ms: 500,
-            backoff_max_ms: 5_000,
-            backoff_jitter: 0.25,
-            max_retry_after_ms: 60_000,
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct ClientConfig {
     pub api_key: Option<String>,
     pub base_url: Option<String>,
     pub default_model: Option<String>,
     pub timeout_ms: Option<u64>,
-    pub retry: Option<RetryPolicy>,
 }
 
 pub struct TypeSafeClient {
@@ -93,7 +71,6 @@ pub struct TypeSafeClient {
     base_url: String,
     default_model: String,
     timeout_ms: u64,
-    retry: RetryPolicy,
     http: reqwest::Client,
 }
 
@@ -104,16 +81,8 @@ impl fmt::Debug for TypeSafeClient {
             .field("base_url", &self.base_url)
             .field("default_model", &self.default_model)
             .field("timeout_ms", &self.timeout_ms)
-            .field("retry", &self.retry)
             .finish_non_exhaustive()
     }
-}
-
-fn env(name: &str) -> Option<String> {
-    std::env::var(name)
-        .ok()
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
 }
 
 fn http_client() -> Result<reqwest::Client, ApiError> {
@@ -129,12 +98,14 @@ fn http_client() -> Result<reqwest::Client, ApiError> {
 
 impl TypeSafeClient {
     pub fn new(config: ClientConfig) -> Result<Self, ApiError> {
-        let api_key = config.api_key.or_else(|| env("TYPESAFE_API_KEY")).ok_or_else(|| {
-            ApiError::Config(
-                "No API key was provided. Pass `api_key` in `ClientConfig` or set the TYPESAFE_API_KEY environment variable."
-                    .to_owned(),
-            )
-        })?;
+        let api_key = config
+            .api_key
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| {
+                ApiError::Config(
+                    "No API key was provided. Pass `api_key` in `ClientConfig`.".to_owned(),
+                )
+            })?;
         let mut authorization =
             HeaderValue::from_str(&format!("Bearer {api_key}")).map_err(|_| {
                 ApiError::Config("API key contains invalid HTTP header characters.".to_owned())
@@ -142,13 +113,11 @@ impl TypeSafeClient {
         authorization.set_sensitive(true);
         let base_url = config
             .base_url
-            .or_else(|| env("TYPESAFE_BASE_URL"))
             .unwrap_or_else(|| DEFAULT_BASE_URL.to_owned())
             .trim_end_matches('/')
             .to_owned();
         let default_model = config
             .default_model
-            .or_else(|| env("TYPESAFE_DEFAULT_MODEL"))
             .unwrap_or_else(|| DEFAULT_MODEL.to_owned());
         let timeout_ms = config.timeout_ms.unwrap_or(10_000);
         if timeout_ms == 0 {
@@ -161,19 +130,8 @@ impl TypeSafeClient {
             base_url,
             default_model,
             timeout_ms,
-            retry: config.retry.unwrap_or_default(),
             http: http_client()?,
         })
-    }
-
-    #[must_use]
-    pub fn default_model(&self) -> &str {
-        &self.default_model
-    }
-
-    #[must_use]
-    pub fn base_url(&self) -> &str {
-        &self.base_url
     }
 
     pub async fn system_one(
@@ -184,64 +142,28 @@ impl TypeSafeClient {
     ) -> Result<Value, ApiError> {
         validate_questions(questions)?;
         let body = json!({ "state": state, "questions": questions, "model": self.default_model });
-        self.request(reqwest::Method::POST, "/v1/systemone", Some(&body), signal)
-            .await
-    }
-
-    pub async fn models(&self, signal: &Signal) -> Result<Vec<Value>, ApiError> {
-        let wire = self
-            .request(reqwest::Method::GET, "/v1/models", None, signal)
-            .await?;
-        match wire.get("models") {
-            Some(Value::Array(models)) => Ok(models.clone()),
-            _ => Err(ApiError::Config(
-                "Unexpected response shape from GET /v1/models; expected { models: [...] }."
-                    .to_owned(),
-            )),
-        }
-    }
-
-    async fn request(
-        &self,
-        method: reqwest::Method,
-        path: &str,
-        body: Option<&Value>,
-        signal: &Signal,
-    ) -> Result<Value, ApiError> {
-        let url = format!("{}{path}", self.base_url);
-        let payload = body.map(Value::to_string);
+        let url = format!("{}/v1/systemone", self.base_url);
+        let payload = body.to_string();
         let mut attempt: u32 = 0;
         loop {
-            let retries_left = self.retry.max_retries.saturating_sub(attempt);
+            let retries_left = MAX_RETRIES.saturating_sub(attempt);
             let mut headers = HeaderMap::new();
             headers.insert(AUTHORIZATION, self.authorization.clone());
             insert(&mut headers, "accept", "application/json");
-            insert(
-                &mut headers,
-                "user-agent",
-                &format!("typesafe-sdk/{VERSION}"),
-            );
-            insert(
-                &mut headers,
-                "x-typesafe-sdk",
-                &format!("typesafe-sdk/{VERSION}"),
-            );
+            let agent = format!("jev-code/{}", env!("CARGO_PKG_VERSION"));
+            insert(&mut headers, "user-agent", &agent);
+            insert(&mut headers, "x-typesafe-sdk", &agent);
             insert(&mut headers, "x-typesafe-runtime", &runtime());
-            if payload.is_some() {
-                insert(&mut headers, "content-type", "application/json");
-            }
+            insert(&mut headers, "content-type", "application/json");
             if attempt > 0 {
                 insert(&mut headers, "x-typesafe-retry-count", &attempt.to_string());
             }
-            let mut builder = self.http.request(method.clone(), &url).headers(headers);
-            if let Some(payload) = &payload {
-                builder = builder.body(payload.clone());
-            }
+            let builder = self.http.post(&url).headers(headers).body(payload.clone());
             match self.attempt(builder, signal).await {
                 Err(error @ (ApiError::Connection(_) | ApiError::Timeout(_)))
                     if retries_left > 0 =>
                 {
-                    backoff(self.retry_delay(attempt, None), signal).await?;
+                    backoff(retry_delay(attempt, None), signal).await?;
                 }
                 Err(error) => return Err(error),
                 Ok((status, response_headers, text)) => {
@@ -249,16 +171,12 @@ impl TypeSafeClient {
                         return Ok(parse_body(&text));
                     }
                     if retries_left > 0 && retryable_status(status) {
-                        backoff(self.retry_delay(attempt, Some(&response_headers)), signal).await?;
+                        backoff(retry_delay(attempt, Some(&response_headers)), signal).await?;
                     } else {
                         let parsed = parse_body(&text);
                         return Err(ApiError::Status {
                             status,
                             message: describe(status, &parsed, text.is_empty()),
-                            request_id: response_headers
-                                .get("x-typesafe-request-id")
-                                .and_then(|value| value.to_str().ok())
-                                .map(str::to_owned),
                         });
                     }
                 }
@@ -294,21 +212,6 @@ impl TypeSafeClient {
             result = tokio::time::timeout(timeout, work) => result.unwrap_or(Err(ApiError::Timeout(self.timeout_ms))),
         }
     }
-
-    fn retry_delay(&self, attempt: u32, headers: Option<&HeaderMap>) -> u64 {
-        if let Some(after) = headers.and_then(retry_after_ms)
-            && after <= self.retry.max_retry_after_ms
-        {
-            return after;
-        }
-        let exponential = self
-            .retry
-            .backoff_initial_ms
-            .saturating_mul(1u64.checked_shl(attempt).unwrap_or(u64::MAX))
-            .min(self.retry.backoff_max_ms);
-        let jitter = 1.0 - random_unit() * self.retry.backoff_jitter;
-        float_to_ms(to_float(exponential) * jitter)
-    }
 }
 
 impl DecisionProvider for TypeSafeClient {
@@ -340,34 +243,29 @@ fn retryable_status(status: u16) -> bool {
     status == 408 || status == 429 || (500..600).contains(&status)
 }
 
+fn retry_delay(attempt: u32, headers: Option<&HeaderMap>) -> u64 {
+    if let Some(after) = headers.and_then(retry_after_ms)
+        && after <= MAX_RETRY_AFTER_MS
+    {
+        return after;
+    }
+    let exponential = BACKOFF_INITIAL_MS
+        .saturating_mul(1u64.checked_shl(attempt).unwrap_or(u64::MAX))
+        .min(BACKOFF_MAX_MS);
+    let quarter = exponential / 4;
+    let mut bytes = [0u8; 4];
+    if quarter == 0 || getrandom::fill(&mut bytes).is_err() {
+        return exponential.saturating_sub(quarter / 2);
+    }
+    let jitter = u64::from(u32::from_le_bytes(bytes)) % (quarter + 1);
+    exponential.saturating_sub(jitter)
+}
+
 async fn backoff(ms: u64, signal: &Signal) -> Result<(), ApiError> {
     tokio::select! {
         () = signal.cancelled() => Err(ApiError::Aborted),
         () = tokio::time::sleep(Duration::from_millis(ms)) => Ok(()),
     }
-}
-
-fn to_float(value: u64) -> f64 {
-    u32::try_from(value).map_or(f64::from(u32::MAX), f64::from)
-}
-
-fn float_to_ms(value: f64) -> u64 {
-    if value.is_nan() || value <= 0.0 {
-        return 0;
-    }
-    let rounded = value.round();
-    if !rounded.is_finite() || rounded >= 18_446_744_073_709_551_616.0 {
-        return u64::MAX;
-    }
-    rounded as u64
-}
-
-fn random_unit() -> f64 {
-    let mut bytes = [0u8; 4];
-    if getrandom::fill(&mut bytes).is_err() {
-        return 0.5;
-    }
-    f64::from(u32::from_le_bytes(bytes)) / f64::from(u32::MAX)
 }
 
 fn retry_after_ms(headers: &HeaderMap) -> Option<u64> {
@@ -377,19 +275,12 @@ fn retry_after_ms(headers: &HeaderMap) -> Option<u64> {
             .and_then(|value| value.to_str().ok())
             .map(str::trim)
     };
-    if let Some(ms) = text("retry-after-ms").and_then(|raw| raw.parse::<f64>().ok())
-        && ms.is_finite()
-        && ms >= 0.0
-    {
-        return Some(float_to_ms(ms));
+    if let Some(ms) = text("retry-after-ms").and_then(|raw| raw.parse::<u64>().ok()) {
+        return Some(ms);
     }
-    let raw = text("retry-after")?;
-    if let Ok(seconds) = raw.parse::<f64>() {
-        return (seconds.is_finite() && seconds >= 0.0).then(|| float_to_ms(seconds * 1000.0));
-    }
-    let date = httpdate::parse_http_date(raw).ok()?;
-    let wait = date.duration_since(SystemTime::now()).unwrap_or_default();
-    Some(u64::try_from(wait.as_millis()).unwrap_or(u64::MAX))
+    text("retry-after")
+        .and_then(|raw| raw.parse::<u64>().ok())
+        .map(|seconds| seconds.saturating_mul(1_000))
 }
 
 fn parse_body(text: &str) -> Value {
@@ -481,7 +372,7 @@ fn describe(status: u16, body: &Value, empty: bool) -> String {
     }
 }
 
-pub fn validate_questions(questions: &Value) -> Result<(), ApiError> {
+pub(crate) fn validate_questions(questions: &Value) -> Result<(), ApiError> {
     let Some(map) = questions.as_object().filter(|map| !map.is_empty()) else {
         return Err(ApiError::Config(
             "At least one question is required.".to_owned(),
@@ -507,25 +398,28 @@ pub fn validate_questions(questions: &Value) -> Result<(), ApiError> {
 }
 
 #[must_use]
-pub fn choice(instructions: &str, criteria: &Map<String, Value>) -> Value {
+pub(crate) fn choice_question(instructions: &str, criteria: &Criteria) -> Value {
     json!({ "type": "choice", "instructions": instructions, "criteria": criteria })
 }
 
 #[must_use]
-pub fn noul(instructions: &str) -> Value {
+pub(crate) fn noul_question(instructions: &str) -> Value {
     json!({ "type": "noul", "instructions": instructions })
 }
 
 #[must_use]
-pub fn score(instructions: &str, levels: &[String]) -> Value {
+pub(crate) fn score_question(instructions: &str, levels: &[String]) -> Value {
     json!({ "type": "score", "instructions": instructions, "criteria": levels })
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use serde_json::json;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    use super::{ApiError, ClientConfig, TypeSafeClient, noul_question};
+    use crate::signal::Signal;
 
     fn reply(status: &str, headers: &str, body: &str) -> String {
         format!(
@@ -564,11 +458,6 @@ mod tests {
             base_url: Some(base_url),
             default_model: Some("jev-test".to_owned()),
             timeout_ms: Some(2_000),
-            retry: Some(RetryPolicy {
-                backoff_initial_ms: 1,
-                backoff_max_ms: 1,
-                ..RetryPolicy::default()
-            }),
         })
         .expect("create test client")
     }
@@ -578,7 +467,7 @@ mod tests {
         let ok = reply("200 OK", "content-type: application/json\r\n", "{}");
         let busy = reply("503 Service Unavailable", "retry-after-ms: 1\r\n", "");
         let (url, handle) = serve(vec![busy, ok]).await;
-        let questions = json!({ "q": noul("Is it?") });
+        let questions = json!({ "q": noul_question("Is it?") });
         let result = client(url)
             .system_one(&json!({ "a": 1 }), &questions, &Signal::never())
             .await;
@@ -595,11 +484,11 @@ mod tests {
     async fn client_errors_surface_the_server_detail_without_retrying() {
         let bad = reply(
             "422 Unprocessable Entity",
-            "content-type: application/json\r\nx-typesafe-request-id: r1\r\n",
+            "content-type: application/json\r\n",
             r#"{"detail":[{"loc":["body","state"],"msg":"too large"}]}"#,
         );
         let (url, handle) = serve(vec![bad]).await;
-        let questions = json!({ "q": noul("Is it?") });
+        let questions = json!({ "q": noul_question("Is it?") });
         let result = client(url)
             .system_one(&json!({}), &questions, &Signal::never())
             .await;
@@ -608,7 +497,6 @@ mod tests {
             Err(ApiError::Status {
                 status: 422,
                 message: "422 state: too large".to_owned(),
-                request_id: Some("r1".to_owned())
             })
         );
         assert_eq!(handle.await.expect("join test server").len(), 1);
@@ -625,21 +513,5 @@ mod tests {
         let formatted = format!("{valid:?}");
         assert!(formatted.contains("[redacted]"), "{formatted}");
         assert!(!formatted.contains("sk-test-123456789"), "{formatted}");
-    }
-
-    #[test]
-    fn score_questions_need_two_levels() {
-        let questions = json!({ "rating": score("Rate", &["only".to_owned()]) });
-        assert!(validate_questions(&questions).is_err());
-        assert!(validate_questions(&json!({})).is_err());
-    }
-
-    #[test]
-    fn retry_after_accepts_seconds_and_milliseconds() {
-        let mut headers = HeaderMap::new();
-        insert(&mut headers, "retry-after", "2");
-        assert_eq!(retry_after_ms(&headers), Some(2000));
-        insert(&mut headers, "retry-after-ms", "15");
-        assert_eq!(retry_after_ms(&headers), Some(15));
     }
 }

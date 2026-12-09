@@ -4,14 +4,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use futures_util::stream::{self, StreamExt, TryStreamExt};
-use jev_sdk::DecisionProvider;
-use jev_sdk::Signal;
 use serde_json::{Value, json};
 
+use crate::client::DecisionProvider;
 use crate::decision_context::{self, ContextPart};
 use crate::decisions::{Decisions, State};
 use crate::grid::MAX_GRID_REQUEST_BYTES;
 use crate::run_context::RunContext;
+use crate::signal::Signal;
 use crate::timing;
 use crate::types::{DecisionEventData, Error, EventBody, HarnessEvent, Result, uuid_v4};
 
@@ -24,8 +24,6 @@ const LEVELS: [&str; 4] = [
     "mostly satisfies",
     "fully satisfies",
 ];
-
-pub const DECIDE_HELP: &str = "jev-code decide [options] [\"<question>\"]\n\nModes (choose one):\n  \"<question>\" --choices a,b  Choose one label for stdin; prints \"label confidence\" and exits with the label index\n  --true \"<statement>\"        Print the probability the statement holds for stdin; exits 0 at or above --threshold (0.5)\n  --score \"<criterion>\"       Print the expected level over a four-level rubric for stdin\n  --spec <file.json>          Run [{ question, choices } | { true, threshold? } | { score }] over stdin\n\nOptions:\n  --threshold <0..1>          Cutoff for --true (default 0.5)\n  --lines                     Evaluate each non-empty line independently with --true or --score\n  --json                      Emit each answer as a decision event JSON line\n  --truncate                  Decide on the UTF-8 head when stdin exceeds the request budget\n  -h, --help                  Show this help\n";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DecideResult {
@@ -83,12 +81,10 @@ impl Arguments {
                     }
                     Value::String(value)
                 }
-                "lines" | "json" | "truncate" | "help" if inline.is_none() => Value::Bool(true),
-                _ if word == "-h" => Value::Bool(true),
+                "lines" | "json" | "truncate" if inline.is_none() => Value::Bool(true),
                 _ => return Err(Error::failed(format!("Unknown or invalid option {word}."))),
             };
-            let key = if word == "-h" { "help" } else { name };
-            args.values.insert(key.to_owned(), value);
+            args.values.insert(name.to_owned(), value);
         }
         Ok(args)
     }
@@ -311,7 +307,6 @@ fn event(data: DecisionEventData, run_id: &str, started: Instant) -> Result<Stri
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum DecideMode {
-    Help,
     Choices {
         question: String,
         choices: Vec<String>,
@@ -339,14 +334,6 @@ pub struct ParsedDecide {
 
 pub fn parse_decide_args(argv: &[String]) -> Result<ParsedDecide> {
     let args = Arguments::parse(argv)?;
-    if args.has("help") {
-        return Ok(ParsedDecide {
-            mode: DecideMode::Help,
-            lines: false,
-            json: false,
-            truncate: false,
-        });
-    }
     let modes: Vec<&str> = ["choices", "true", "score", "spec"]
         .into_iter()
         .filter(|key| args.has(key))
@@ -428,9 +415,6 @@ async fn execute(
     let started = Instant::now();
     let id = uuid_v4()?;
     let parsed = parse_decide_args(argv)?;
-    if matches!(parsed.mode, DecideMode::Help) {
-        return Ok((DECIDE_HELP.to_owned(), 0));
-    }
     let spec = match &parsed.mode {
         DecideMode::Spec { path } => {
             let text = tokio::fs::read_to_string(path)
@@ -444,7 +428,7 @@ async fn execute(
         DecideMode::Choices { question, .. } => question.as_str(),
         DecideMode::True { statement, .. } => statement.as_str(),
         DecideMode::Score { criteria } => criteria.as_str(),
-        DecideMode::Spec { .. } | DecideMode::Help => "",
+        DecideMode::Spec { .. } => "",
     };
     let (context, trimmed) = decision_context::build_decision_context(
         &[ContextPart {
@@ -524,7 +508,7 @@ async fn execute(
                 criteria: criteria.clone(),
             }),
         ),
-        DecideMode::Spec { .. } | DecideMode::Help => (0.5, false, false, None),
+        DecideMode::Spec { .. } => (0.5, false, false, None),
     };
     let mut out = String::new();
     let mut code = 0;
@@ -641,10 +625,15 @@ pub async fn run_decide(
 
 #[cfg(test)]
 mod tests {
-    use jev_sdk::ApiError;
-    use jev_sdk::testing::{self, ScriptedProvider};
+    use std::sync::Arc;
 
-    use super::*;
+    use serde_json::{Value, json};
+
+    use super::{DecideResult, FAIL, parse_decide_args, parse_spec, run_decide};
+    use crate::client::{ApiError, DecisionProvider};
+    use crate::decisions::State;
+    use crate::grid::MAX_GRID_REQUEST_BYTES;
+    use crate::testing::{self, ScriptedProvider};
 
     fn fake(choice: &'static str, confidence: f64) -> Arc<ScriptedProvider> {
         ScriptedProvider::responder(Box::new(move |state, questions| {
@@ -894,10 +883,6 @@ mod tests {
                 .unwrap_err()
                 .message()
                 .contains("a criterion")
-        );
-        assert_eq!(
-            parse_decide_args(&["--help".to_owned()]).unwrap().mode,
-            DecideMode::Help
         );
         let hundred = (0..100)
             .map(|index| format!("c{index}"))

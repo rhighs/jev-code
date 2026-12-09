@@ -1,12 +1,12 @@
+use std::collections::{HashMap, HashSet};
+
+use serde_json::Value;
+
 use crate::diff::{DiffLine, diff_lines};
-pub use crate::summary::summary_facts;
 use crate::types::{
     DecisionOption, Decoder, EventBody, HarnessEvent, JsonObject, Limits, RunStatus, TextChange,
     ToolArgs, ToolRecord, ToolResult, Usage,
 };
-
-use serde_json::Value;
-use std::collections::{HashMap, HashSet};
 
 pub const RING: usize = 20;
 pub const OUTPUT_LINES: usize = 6;
@@ -17,7 +17,7 @@ const COMMAND_LINES: usize = 40;
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionEvent {
     Permission { tool: String, args: ToolArgs },
-    PermissionResult { tool: String, allowed: bool },
+    PermissionResult { allowed: bool },
     HostCommand { command: String },
 }
 
@@ -41,7 +41,6 @@ pub enum Body {
         hint: String,
     },
     Diff {
-        path: String,
         hunk: Vec<DiffLine>,
     },
     Output {
@@ -56,7 +55,6 @@ pub enum Body {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolItem {
-    pub turn: u64,
     pub status: ToolStatus,
     pub tool: String,
     pub target: String,
@@ -72,15 +70,11 @@ pub struct ToolItem {
 pub struct Decision {
     pub turn: u64,
     pub choice: String,
-    pub confidence: Option<f64>,
     pub options: Vec<DecisionOption>,
     pub low_confidence: bool,
     pub field: Option<String>,
     pub slot: Option<String>,
     pub unit: Option<String>,
-    pub candidate: Option<u64>,
-    pub decision_id: Option<u64>,
-    pub wave: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -120,7 +114,6 @@ pub enum Item {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Grid {
     pub round: u64,
-    pub columns: u64,
     pub cells: Vec<Option<String>>,
     pub completed: u64,
     pub total: u64,
@@ -135,17 +128,16 @@ pub struct Live {
     pub slot: Option<String>,
     pub production: Option<String>,
     pub unit: Option<String>,
-    pub candidate: Option<u64>,
     pub decision: Option<Decision>,
     pub latest: HashMap<String, Decision>,
     pub output: String,
     pub search: Option<String>,
     pub grid: Option<Grid>,
+    decision_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Transcript {
-    pub schema: Option<u64>,
     pub items: Vec<Item>,
     pub live: Option<Live>,
     pub decisions: Vec<Decision>,
@@ -218,7 +210,6 @@ fn body(record: &ToolRecord, streamed: &str) -> Body {
     }
     if result.ok && tool == "edit_file" {
         return Body::Diff {
-            path: arg(args, "path"),
             hunk: diff_lines(&arg(args, "old_text"), &arg(args, "new_text"), 2),
         };
     }
@@ -259,9 +250,8 @@ fn low_confidence(options: &[DecisionOption], confidence: Option<f64>) -> bool {
         || matches!(options, [first, second, ..] if first.probability - second.probability < 0.1)
 }
 
-fn card(turn: u64, tool: &str, started_ms: u64, args: &ToolArgs, status: ToolStatus) -> ToolItem {
+fn card(tool: &str, started_ms: u64, args: &ToolArgs, status: ToolStatus) -> ToolItem {
     ToolItem {
-        turn,
         status,
         tool: tool.to_owned(),
         target: target(tool, args, None),
@@ -291,17 +281,6 @@ fn pair_key(
         },
         |id| format!("#{id}"),
     )
-}
-
-impl Decision {
-    fn key(&self) -> String {
-        pair_key(
-            self.decision_id,
-            self.field.as_deref(),
-            self.unit.as_deref(),
-            self.candidate,
-        )
-    }
 }
 
 pub fn pct(value: f64) -> String {
@@ -338,7 +317,6 @@ impl Transcript {
             slot: None,
             production: None,
             unit: None,
-            candidate: None,
             decision: None,
             latest: self
                 .live
@@ -348,6 +326,7 @@ impl Transcript {
             output: String::new(),
             search: None,
             grid: None,
+            decision_key: None,
         }
     }
 
@@ -364,23 +343,6 @@ impl Transcript {
             .push(Item::Trace(self.decisions[start..].to_vec()));
     }
 
-    pub fn strip(&self) -> String {
-        let live = self.live.as_ref();
-        let decision = live.and_then(|live| live.decision.as_ref());
-        match (decision, live.and_then(|live| live.grid.as_ref())) {
-            (None, Some(grid)) => format!(
-                "grid · round {} · {}/{} cells · {} req",
-                grid.round, grid.completed, grid.total, self.requests
-            ),
-            (None, None) => "choosing…".to_owned(),
-            (Some(decision), _) => {
-                let mut head = decision_head(decision);
-                head.push(format!("{} req", self.requests));
-                head.join(" · ")
-            }
-        }
-    }
-
     pub fn apply(&mut self, event: &HarnessEvent) {
         let at = event.elapsed_ms;
         self.turn = event.turn;
@@ -391,7 +353,6 @@ impl Transcript {
                     .items
                     .iter()
                     .any(|item| matches!(item, Item::Prompt(_)));
-                self.schema = Some(data.schema);
                 self.limits = Some(data.limits.clone());
                 self.requests += data.resume.as_ref().map_or(0, |resume| resume.requests);
                 if !repeated {
@@ -418,26 +379,14 @@ impl Transcript {
             EventBody::TurnEnd(_) => {}
             EventBody::Input(data) => self.items.push(Item::Update(data.instruction.clone())),
             EventBody::Action(data) => {
-                let card = card(
-                    event.turn,
-                    &data.tool,
-                    at,
-                    &JsonObject::new(),
-                    ToolStatus::Pending,
-                );
+                let card = card(&data.tool, at, &JsonObject::new(), ToolStatus::Pending);
                 self.live = Some(self.live_for(card));
             }
             EventBody::Decision(data) => self.decision(event.turn, data),
             EventBody::Text(data) => self.text(event.turn, at, data),
             EventBody::ToolStart(data) => {
                 let mut live = self.live.take().unwrap_or_else(|| {
-                    self.live_for(card(
-                        event.turn,
-                        &data.tool,
-                        at,
-                        &data.args,
-                        ToolStatus::Pending,
-                    ))
+                    self.live_for(card(&data.tool, at, &data.args, ToolStatus::Pending))
                 });
                 live.card.status = ToolStatus::Running;
                 live.card.target = target(&data.tool, &data.args, None);
@@ -452,8 +401,7 @@ impl Transcript {
             EventBody::ToolEnd(record) => self.finish(record, at),
             EventBody::End(data) => {
                 self.live = None;
-                let summary =
-                    crate::summary::run_summary(data.status, &data.summary, &self.records);
+                let summary = crate::summary::run_summary(&data.summary, &self.records);
                 self.items.push(Item::Summary(Box::new(Summary {
                     run_id: event.run_id.clone(),
                     status: data.status,
@@ -491,27 +439,29 @@ impl Transcript {
         let decision = Decision {
             turn,
             choice: choice.clone(),
-            confidence: data.confidence,
             low_confidence: low_confidence(&options, data.confidence),
             options,
             field: identity.field.clone(),
             slot: identity.slot.clone(),
             unit: identity.unit.clone(),
-            candidate: identity.candidate,
-            decision_id: data.decision_id,
-            wave: data.wave,
         };
         self.decisions.push(decision.clone());
         let excess = self.decisions.len().saturating_sub(RING);
         self.decisions.drain(..excess);
         if let Some(live) = &mut self.live {
-            let key = decision.key();
+            let key = pair_key(
+                data.decision_id,
+                identity.field.as_deref(),
+                identity.unit.as_deref(),
+                identity.candidate,
+            );
             let mine = live
-                .decision
-                .as_ref()
-                .is_none_or(|current| current.key() == key);
+                .decision_key
+                .as_deref()
+                .is_none_or(|current| current == key);
             if mine {
                 live.decision = Some(decision.clone());
+                live.decision_key = Some(key.clone());
             }
             live.latest.insert(key, decision);
         }
@@ -519,13 +469,7 @@ impl Transcript {
 
     fn text(&mut self, turn: u64, at: u64, data: &crate::types::TextEventData) {
         let mut live = self.live.take().unwrap_or_else(|| {
-            self.live_for(card(
-                turn,
-                "text",
-                at,
-                &JsonObject::new(),
-                ToolStatus::Pending,
-            ))
+            self.live_for(card("text", at, &JsonObject::new(), ToolStatus::Pending))
         });
         live.field = Some(data.field.clone());
         if live.card.status == ToolStatus::Pending {
@@ -586,7 +530,6 @@ impl Transcript {
                 );
                 live.grid = Some(Grid {
                     round: progress.round,
-                    columns: progress.columns,
                     cells,
                     completed: progress.completed,
                     total: progress.total,
@@ -598,27 +541,36 @@ impl Transcript {
             live.slot = Some(ast.slot.clone());
             live.production = Some(ast.production.clone());
             live.unit.clone_from(&ast.unit);
-            live.candidate = ast.candidate;
             let fallback = pair_key(None, Some(&data.field), ast.unit.as_deref(), ast.candidate);
             let paired = ast
                 .decision_id
-                .and_then(|id| live.latest.get(&format!("#{id}")))
-                .or_else(|| live.latest.get(&fallback))
-                .filter(|paired| paired.slot.as_deref() == Some(ast.slot.as_str()))
-                .cloned();
-            live.decision = Some(paired.unwrap_or_else(|| Decision {
-                turn,
-                choice: ast.production.clone(),
-                confidence: None,
-                options: Vec::new(),
-                low_confidence: false,
-                field: Some(data.field.clone()),
-                slot: Some(ast.slot.clone()),
-                unit: ast.unit.clone(),
-                candidate: ast.candidate,
-                decision_id: None,
-                wave: None,
-            }));
+                .and_then(|id| {
+                    let key = format!("#{id}");
+                    live.latest.get(&key).map(|decision| (key, decision))
+                })
+                .or_else(|| {
+                    live.latest
+                        .get(&fallback)
+                        .map(|decision| (fallback.clone(), decision))
+                })
+                .filter(|(_, paired)| paired.slot.as_deref() == Some(ast.slot.as_str()))
+                .map(|(key, paired)| (key, paired.clone()));
+            let (decision_key, decision) = paired.unwrap_or_else(|| {
+                (
+                    fallback,
+                    Decision {
+                        turn,
+                        choice: ast.production.clone(),
+                        options: Vec::new(),
+                        low_confidence: false,
+                        field: Some(data.field.clone()),
+                        slot: Some(ast.slot.clone()),
+                        unit: ast.unit.clone(),
+                    },
+                )
+            });
+            live.decision_key = Some(decision_key);
+            live.decision = Some(decision);
         }
         self.live = Some(live);
     }
@@ -626,15 +578,7 @@ impl Transcript {
     fn finish(&mut self, record: &ToolRecord, at: u64) {
         let live = self.live.take();
         let current = live.as_ref().map_or_else(
-            || {
-                card(
-                    record.turn,
-                    &record.tool,
-                    at,
-                    &record.args,
-                    ToolStatus::Pending,
-                )
-            },
+            || card(&record.tool, at, &record.args, ToolStatus::Pending),
             |live| live.card.clone(),
         );
         let denied = current.status == ToolStatus::Denied
@@ -674,7 +618,6 @@ impl Transcript {
             SessionEvent::Permission { tool, args } => {
                 let mut live = self.live.take().unwrap_or_else(|| {
                     self.live_for(card(
-                        self.turn,
                         tool,
                         self.elapsed_ms,
                         &JsonObject::new(),
@@ -718,7 +661,7 @@ impl Transcript {
                 live.card.status = ToolStatus::Awaiting;
                 self.live = Some(live);
             }
-            SessionEvent::PermissionResult { allowed, .. } => {
+            SessionEvent::PermissionResult { allowed } => {
                 if let Some(live) = &mut self.live {
                     live.card.status = if *allowed {
                         ToolStatus::Running
@@ -730,13 +673,7 @@ impl Transcript {
             SessionEvent::HostCommand { command } => {
                 let mut args = JsonObject::new();
                 args.insert("command".to_owned(), Value::String(command.clone()));
-                let mut card = card(
-                    self.turn,
-                    "bash",
-                    self.elapsed_ms,
-                    &args,
-                    ToolStatus::Running,
-                );
+                let mut card = card("bash", self.elapsed_ms, &args, ToolStatus::Running);
                 card.host = true;
                 self.live = Some(self.live_for(card));
             }

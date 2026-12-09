@@ -2,11 +2,12 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use jev_sdk::{Error, Result, Signal};
-
+use crate::decisions::DecisionAlternative;
+use crate::error::{Error, Result};
 use crate::harness::ResumeSeed;
 use crate::print::Printer;
 use crate::run_context::{self, DecisionSeed};
+use crate::signal::Signal;
 use crate::types::{EventBody, HarnessEvent, RunStatus, ToolEffect, ToolRecord, ToolResult};
 
 pub const SCHEMA: u64 = 1;
@@ -367,7 +368,7 @@ pub async fn prepare_resume(options: ResumeOptions) -> Result<ResumePlan> {
                         chosen: choice.clone(),
                         alternatives: alternatives
                             .iter()
-                            .map(|option| jev_sdk::DecisionAlternative {
+                            .map(|option| DecisionAlternative {
                                 label: option.label.clone(),
                                 probability: option.probability,
                             })

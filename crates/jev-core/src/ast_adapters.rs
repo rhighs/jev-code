@@ -1,15 +1,15 @@
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
-use jev_sdk::{Error, Result, Signal};
 use serde_json::Value;
 
 use crate::decisions::{Decisions, State};
+use crate::error::Result;
 use crate::generation::GenerateOptions;
 use crate::lang;
-use crate::pattern::Pattern;
 use crate::python_ast;
 use crate::run_context::RunContext;
+use crate::signal::Signal;
 
 pub type GenerateHook = Arc<
     dyn for<'a> Fn(
@@ -33,10 +33,6 @@ pub type ValidateProjectHook = Arc<
         + Send
         + Sync,
 >;
-
-static ADAPTER_ID: Pattern = Pattern::new(r"^[a-z][a-z0-9-]{0,63}$");
-static EXTENSION: Pattern = Pattern::new(r"^\.[a-z0-9]+$");
-static LANGUAGE: Pattern = Pattern::new(r"^[a-z][a-z0-9-]*$");
 
 #[derive(Clone)]
 pub struct ProjectAdapter {
@@ -135,82 +131,6 @@ impl Default for AstRegistry {
 }
 
 impl AstRegistry {
-    pub fn new(adapters: Vec<AstAdapter>, bundled: bool) -> Result<Self> {
-        let mut registry = if bundled {
-            Self::default()
-        } else {
-            Self {
-                adapters: vec![python_ast_adapter()],
-            }
-        };
-        for adapter in adapters {
-            registry.register(adapter)?;
-        }
-        Ok(registry)
-    }
-
-    pub fn register(&mut self, adapter: AstAdapter) -> Result<()> {
-        if !ADAPTER_ID.is_match(&adapter.id) {
-            return Err(Error::failed("AST adapter requires a valid id."));
-        }
-        if self
-            .adapters
-            .iter()
-            .any(|existing| existing.id == adapter.id)
-        {
-            return Err(Error::failed(format!(
-                "Duplicate AST adapter: {}",
-                adapter.id
-            )));
-        }
-        if adapter.extensions.is_empty()
-            || adapter
-                .extensions
-                .iter()
-                .any(|ext| !EXTENSION.is_match(ext))
-        {
-            return Err(Error::failed(format!(
-                "Invalid AST extensions: {}",
-                adapter.id
-            )));
-        }
-        if adapter.languages.is_empty()
-            || adapter
-                .languages
-                .iter()
-                .any(|language| !LANGUAGE.is_match(language))
-        {
-            return Err(Error::failed(format!(
-                "Invalid AST languages: {}",
-                adapter.id
-            )));
-        }
-        for existing in &self.adapters {
-            if adapter
-                .extensions
-                .iter()
-                .any(|ext| existing.extensions.contains(ext))
-            {
-                return Err(Error::failed(format!(
-                    "Conflicting AST extension: {} and {}",
-                    adapter.id, existing.id
-                )));
-            }
-            if adapter
-                .languages
-                .iter()
-                .any(|language| existing.languages.contains(language))
-            {
-                return Err(Error::failed(format!(
-                    "Conflicting AST language: {} and {}",
-                    adapter.id, existing.id
-                )));
-            }
-        }
-        self.adapters.push(adapter);
-        Ok(())
-    }
-
     #[must_use]
     pub fn list(&self) -> Vec<AstAdapter> {
         self.adapters.clone()
@@ -274,5 +194,54 @@ impl AstRegistry {
             }
         }
         best.cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::AstRegistry;
+    use crate::decisions::State;
+
+    fn state(value: Value) -> State {
+        value.as_object().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn path_overrides_prompt_and_unknown_extensions_do_not_fall_back_to_prompt() {
+        let registry = AstRegistry::default();
+        assert_eq!(
+            registry
+                .resolve(&state(json!({
+                    "task": { "prompt": "Write a Python script" },
+                    "argumentsSoFar": { "path": "main.rs" }
+                })))
+                .map(|adapter| adapter.id),
+            Some("rust".to_owned())
+        );
+        assert!(
+            registry
+                .resolve(&state(json!({
+                    "task": { "prompt": "Write Python output to data.txt" },
+                    "argumentsSoFar": { "path": "data.txt" }
+                })))
+                .is_none()
+        );
+        assert_eq!(
+            registry
+                .resolve(&state(json!({
+                    "task": { "prompt": "Start with Python", "updates": ["Actually write Ruby"] }
+                })))
+                .map(|adapter| adapter.id),
+            Some("ruby".to_owned())
+        );
+        assert!(
+            registry
+                .resolve(&state(json!({
+                    "task": { "prompt": "Check cargo and rustfmt" }
+                })))
+                .is_none()
+        );
     }
 }

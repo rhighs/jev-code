@@ -8,6 +8,10 @@ use std::time::Duration;
 use std::time::Instant;
 
 use indexmap::IndexSet;
+use jev_core::AbortController;
+use jev_core::Error;
+use jev_core::Result;
+use jev_core::Signal;
 use jev_core::harness::Harness;
 use jev_core::harness::HarnessOptions;
 use jev_core::terminal_style;
@@ -26,10 +30,6 @@ use jev_core::types::ToolArgs;
 use jev_core::types::ToolOutputData;
 use jev_core::types::ToolRecord;
 use jev_core::workspace;
-use jev_sdk::AbortController;
-use jev_sdk::Error;
-use jev_sdk::Result;
-use jev_sdk::Signal;
 use jev_tui::app;
 use jev_tui::app::Command;
 use jev_tui::app::SessionMeta;
@@ -319,10 +319,7 @@ impl Session {
 
     fn settle(&mut self, allowed: bool) {
         if let Some(pending) = self.pending.take() {
-            self.apply_session(SessionEvent::PermissionResult {
-                tool: pending.tool,
-                allowed,
-            });
+            self.apply_session(SessionEvent::PermissionResult { allowed });
             let _ = pending.answer.send(allowed);
         }
     }
@@ -689,7 +686,6 @@ impl Session {
                     }
                     self.send(Update::Meta(self.meta()));
                     self.notice(format!("{}.", self.permissions()), false);
-                    self.refresh();
                 }
                 _ => self.notice("Use /permissions ask or /permissions auto.", true),
             },
@@ -702,10 +698,7 @@ impl Session {
                 self.refresh();
             }
             "/trace" => match args.first().map_or(Ok(10), |value| value.parse::<usize>()) {
-                Ok(count) if count > 0 => {
-                    self.transcript.trace(count.min(20));
-                    self.send(Update::Trace(count.min(20)));
-                }
+                Ok(count) if count > 0 => self.send(Update::Trace(count.min(20))),
                 _ => self.notice("Use /trace [n].", true),
             },
             _ => self.notice(format!("Unknown command {command}. Use /help."), true),

@@ -5,10 +5,11 @@ use std::time::Duration;
 use indexmap::IndexMap;
 
 use futures_util::future::BoxFuture;
-use jev_sdk::{Error, Signal};
 use regex::Regex;
 
 use crate::decision_context::PENDING;
+use crate::error::{Error, Result};
+use crate::signal::Signal;
 
 use super::core::{
     self, BinOp, Builtin, CmpOp, Dialect, Expr, ExprSyntax, Features, Program, Stmt, ValueType,
@@ -165,7 +166,7 @@ pub fn render(program: &Program) -> String {
     }
 }
 
-fn validate<'a>(source: &'a str, signal: &'a Signal) -> BoxFuture<'a, jev_sdk::Result<()>> {
+fn validate<'a>(source: &'a str, signal: &'a Signal) -> BoxFuture<'a, Result<()>> {
     Box::pin(async move {
         let dir = toolchain::temp_dir("jev-lua-")?;
         let file = dir.path().join("main.lua");

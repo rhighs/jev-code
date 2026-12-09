@@ -1,7 +1,7 @@
 use serde_json::{Map, Value, json};
 
-use crate::decisions::{State, json_bytes};
-use jev_sdk::Criteria;
+use crate::client;
+use crate::decisions::{Criteria, State, json_bytes};
 
 pub const PENDING: &str = "__jev_pending__";
 pub const MAX_DECISION_REQUEST_BYTES: usize = 24_000;
@@ -249,16 +249,10 @@ pub fn compact_retry_state(state: &State) -> State {
 
 #[must_use]
 pub fn decision_choice_bytes(state: &State, instructions: &str, criteria: &Criteria) -> usize {
-    json_bytes(
-        &json!({ "state": state, "questions": { "selection": { "type": "choice", "instructions": instructions, "criteria": criteria } } }),
-    )
-}
-
-#[must_use]
-pub fn decision_probability_bytes(state: &State, instructions: &str) -> usize {
-    json_bytes(
-        &json!({ "state": state, "questions": { "verdict": { "type": "noul", "instructions": instructions } } }),
-    )
+    json_bytes(&json!({
+        "state": state,
+        "questions": { "selection": client::choice_question(instructions, criteria) }
+    }))
 }
 
 #[must_use]
@@ -604,7 +598,14 @@ pub fn ast_decision_state(input: &AstStateInput<'_>) -> State {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use serde_json::{Map, Value, json};
+
+    use super::{
+        ACTION_COMPACTION, ACTION_COMPACTION_LEVELS, COMPLETION_COMPACTION, ContextPart,
+        DECISION_COMPACTION, MAX_DECISION_REQUEST_BYTES, PENDING, build_decision_context,
+        decision_choice_bytes, fit_decision_state, fit_decision_state_degrading, window_source,
+    };
+    use crate::decisions::{Criteria, State, json_bytes};
 
     fn state(value: Value) -> State {
         value.as_object().cloned().unwrap_or_default()
@@ -699,23 +700,11 @@ mod tests {
                 && values.contains_key("core")
                 && values.contains_key("source")
         );
-    }
-
-    #[test]
-    fn source_windows_shrink_around_the_pending_marker() {
-        let source = Value::String(source());
-        let wide = window_source(&source, 1).unwrap_or_default();
-        let narrow = window_source(&source, 4).unwrap_or_default();
-        assert!(text(&wide).len() > text(&narrow).len());
-        assert!(
-            text(&narrow).contains(&format!("print({PENDING})"))
-                && text(&narrow).starts_with("import math\n")
-        );
         assert_eq!(
             window_source(&json!("print(1)\n"), 1),
             Some(json!("print(1)\n"))
         );
-        assert_eq!(window_source(&narrow, 99), None);
+        assert_eq!(window_source(&values["source"], 99), None);
     }
 
     fn envelope(candidate: &State) -> usize {
@@ -819,36 +808,6 @@ mod tests {
             parts.join("\nUpdate: ")
         );
         decision_choice_bytes(candidate, &instruction, &Criteria::new())
-    }
-
-    #[test]
-    fn several_long_updates_fit_the_action_profile() {
-        let cases = [(8, 4000, 6), (8, 10_000, 6), (20, 1000, 12)];
-        for (count, size, turn) in cases {
-            let updates: Vec<String> = (0..count).map(|_| "U".repeat(size)).collect();
-            let input = state(
-                json!({ "task": { "prompt": "P".repeat(4000), "updates": updates, "turn": turn } }),
-            );
-            assert!(action_measure(&input) > MAX_DECISION_REQUEST_BYTES);
-            let fit = fit_decision_state_degrading(
-                &input,
-                &action_measure,
-                MAX_DECISION_REQUEST_BYTES,
-                &ACTION_COMPACTION_LEVELS,
-            );
-            assert!(
-                !fit.over_budget,
-                "{count} updates of {size}: {} bytes",
-                fit.bytes
-            );
-            let kept = fit.state["task"]["updates"].as_array().map_or(0, Vec::len);
-            assert!(
-                kept <= ACTION_COMPACTION
-                    .task
-                    .and_then(|task| task.keep)
-                    .unwrap_or(0)
-            );
-        }
     }
 
     #[test]

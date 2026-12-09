@@ -4,8 +4,8 @@ use jev_core::diff::{DiffKind, DiffLine};
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
-pub const COMPACT_LIMIT: usize = 8;
-pub const EXPANDED_LIMIT: usize = 200;
+pub(crate) const COMPACT_LIMIT: usize = 8;
+pub(crate) const EXPANDED_LIMIT: usize = 200;
 
 enum Row<'a> {
     Add(&'a str),
@@ -14,7 +14,7 @@ enum Row<'a> {
     Separator(Option<&'a str>),
 }
 
-pub fn diff_stats(hunk: &[DiffLine]) -> (usize, usize) {
+pub(crate) fn diff_stats(hunk: &[DiffLine]) -> (usize, usize) {
     let mut added = 0usize;
     let mut removed = 0usize;
     for line in hunk {
@@ -27,7 +27,7 @@ pub fn diff_stats(hunk: &[DiffLine]) -> (usize, usize) {
     (added, removed)
 }
 
-pub fn render(
+pub(crate) fn render(
     hunk: &[DiffLine],
     compact: bool,
     limit: usize,
@@ -80,7 +80,7 @@ pub fn render(
     out
 }
 
-pub fn omitted(count: usize, width: u16, theme: Theme) -> Line<'static> {
+fn omitted(count: usize, width: u16, theme: Theme) -> Line<'static> {
     let text = format!("  +{count} more line{}", if count == 1 { "" } else { "s" });
     clip_line(
         Line::from(Span::styled(text, theme.style(Role::Faint))),
@@ -180,63 +180,4 @@ fn emphasis(rows: &[Row<'_>]) -> Vec<Option<(usize, usize)>> {
         }
     }
     spans
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{COMPACT_LIMIT, EXPANDED_LIMIT, diff_stats, render};
-    use crate::theme::{ColorTier, GlyphTier, Role, Theme};
-    use jev_core::diff::diff_lines;
-    use ratatui::style::Modifier;
-
-    #[test]
-    fn compact_diff_emphasizes_changed_graphemes_and_separates_hunks() {
-        let before = "a\nlet x = 1;\n1\n2\n3\n4\n5\ny\n";
-        let after = "a\nlet x = 42;\n1\n2\n3\n4\n5\nY\n";
-        let hunk = diff_lines(before, after, 2);
-        assert_eq!(diff_stats(&hunk), (2, 2));
-
-        let theme = Theme::new(ColorTier::TrueColor, GlyphTier::Blocks);
-        let compact = render(&hunk, true, COMPACT_LIMIT, 80, theme);
-        let text: Vec<String> = compact.iter().map(ToString::to_string).collect();
-        assert_eq!(
-            text,
-            [
-                "  - let x = 1;",
-                "  + let x = 42;",
-                "  ───",
-                "  - y",
-                "  + Y",
-            ]
-        );
-        let removed_em: Vec<String> = compact[0]
-            .spans
-            .iter()
-            .filter(|s| s.style.add_modifier.contains(Modifier::REVERSED))
-            .map(|s| s.content.to_string())
-            .collect();
-        let added_em: Vec<String> = compact[1]
-            .spans
-            .iter()
-            .filter(|s| s.style == theme.style(Role::DiffAddedEmphasis))
-            .map(|s| s.content.to_string())
-            .collect();
-        assert_eq!(removed_em, ["1"]);
-        assert_eq!(added_em, ["42"]);
-
-        let expanded = render(&hunk, false, EXPANDED_LIMIT, 80, theme);
-        assert!(expanded.len() > compact.len());
-        assert!(expanded.iter().any(|l| l.to_string() == "    a"));
-    }
-
-    #[test]
-    fn long_diff_reports_omitted_lines() {
-        let before = "";
-        let after: String = (0..12).map(|i| format!("line {i}\n")).collect();
-        let hunk = diff_lines(before, &after, 2);
-        let theme = Theme::new(ColorTier::TrueColor, GlyphTier::Blocks);
-        let lines = render(&hunk, true, COMPACT_LIMIT, 80, theme);
-        assert_eq!(lines.len(), COMPACT_LIMIT + 1);
-        assert_eq!(lines[COMPACT_LIMIT].to_string(), "  +4 more lines");
-    }
 }

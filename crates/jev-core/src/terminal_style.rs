@@ -2,16 +2,11 @@ use std::fmt::Write;
 use std::sync::LazyLock;
 
 use regex::Regex;
-use unicode_width::UnicodeWidthChar;
 
 static TOKENS: LazyLock<Option<Regex>> = LazyLock::new(|| {
     Regex::new(r#""(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|#.*$|\b(?:def|return|if|else|elif|for|while|in|import|from|as|break|continue|pass|True|False|None|const|let|function|export|true|false|null)\b|\b\d+(?:\.\d+)?\b"#)
         .ok()
 });
-
-pub fn is_interactive_tty(stdin: bool, out: bool) -> bool {
-    stdin && out
-}
 
 pub fn terminal_color(tty: bool, no_color: Option<&str>, term: Option<&str>) -> bool {
     tty && no_color.is_none() && term != Some("dumb")
@@ -119,25 +114,9 @@ pub fn display_text(text: &str) -> String {
     out
 }
 
-pub fn fit_line(text: &str, width: usize) -> String {
-    let text = display_text(text).replace('\n', "↵");
-    let mut result = String::new();
-    let mut used = 0;
-    for ch in text.chars() {
-        let size = ch.width().unwrap_or(0);
-        if used + size > width.saturating_sub(1) {
-            result.push('…');
-            break;
-        }
-        result.push(ch);
-        used += size;
-    }
-    result
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{display_text, highlight_code, paint, sanitise, terminal_color};
 
     #[test]
     fn color_requires_a_tty_without_no_color_or_a_dumb_terminal() {
@@ -176,15 +155,5 @@ mod tests {
             "xyz"
         );
         assert_eq!(sanitise("a\u{1b}[31mb\u{1b}[0m\u{7}c\td"), "abc\td");
-    }
-
-    #[test]
-    fn clips_by_conservative_width_and_marks_newlines() {
-        assert_eq!(fit_line("abcdef", 5), "abcd…");
-        assert_eq!(fit_line("a\nb", 8), "a↵b");
-        assert_eq!(fit_line("a→b", 4), "a→b");
-        assert_eq!(fit_line("界界", 4), "界…");
-        assert_eq!(fit_line("", 0), "");
-        assert_eq!(fit_line("x", 0), "…");
     }
 }

@@ -5,9 +5,9 @@ use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::decisions::DecisionAlternative;
 use crate::python_worker::PythonWorker;
 use crate::types::{DecisionIdentity, Error, Result};
-use jev_sdk::DecisionAlternative;
 
 pub type PythonNode = Value;
 
@@ -31,12 +31,10 @@ pub struct DecisionPathEntry {
     pub answers: Option<IndexMap<String, String>>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PathChoice {
     pub choice: String,
     pub decision_id: u64,
-    pub alternatives: Vec<DecisionAlternative>,
-    pub near_tie: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -58,8 +56,6 @@ pub struct LineSlot {
     pub unit: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub candidate: Option<u64>,
-    #[serde(rename = "decisionId", skip_serializing_if = "Option::is_none")]
-    pub decision_id: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -194,14 +190,6 @@ impl RunContext {
         Ok(guard)
     }
 
-    #[must_use]
-    pub fn is_disposed(&self) -> bool {
-        self.inner
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .disposed
-    }
-
     pub fn allocate_decision_id(&self) -> Result<u64> {
         let mut inner = self.active()?;
         let id = inner.next_decision_id;
@@ -234,10 +222,6 @@ impl RunContext {
 
     pub fn is_wave_shape_blacklisted(&self, shape: &str) -> Result<bool> {
         Ok(self.active()?.wave_blacklist.contains(shape))
-    }
-
-    pub fn begin_attempt(&self, scope: &str) -> Result<()> {
-        self.invalidate_scope(scope)
     }
 
     pub fn invalidate_scope(&self, scope: &str) -> Result<()> {
@@ -319,19 +303,6 @@ impl RunContext {
                 inner.next_decision_id = seed.decision_id + 1;
             }
         }
-        Ok(())
-    }
-
-    pub fn decision_entry(&self, decision_id: u64) -> Result<Option<DecisionPathEntry>> {
-        Ok(self.active()?.by_id.get(&decision_id).cloned())
-    }
-
-    pub fn record_line(&self, path: &str, line: u64, slot: LineSlot) -> Result<()> {
-        self.active()?
-            .lines
-            .entry(path.to_owned())
-            .or_default()
-            .insert(line, slot);
         Ok(())
     }
 
@@ -564,7 +535,12 @@ impl RunContext {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use indexmap::IndexMap;
+
+    use super::{DecisionKind, DecisionPathEntry, LineSlot, RunContext, attempt_scope};
+    use crate::decisions::DecisionAlternative;
+    use crate::signal::Signal;
+    use crate::types::DecisionIdentity;
 
     fn entry(id: u64, chosen: &str) -> DecisionPathEntry {
         DecisionPathEntry {
@@ -597,19 +573,16 @@ mod tests {
             .record_decision(&scope, entry(1, "a"))
             .unwrap_or_default();
         assert!(context.consume_alternative(1, "b").unwrap_or_default());
-        let updated = context.decision_entry(1).ok().flatten();
+        let path = context.path_for(&scope).unwrap_or_default();
+        assert_eq!(path.first().map(|entry| entry.chosen.as_str()), Some("b"));
         assert_eq!(
-            updated.as_ref().map(|entry| entry.chosen.as_str()),
-            Some("b")
-        );
-        assert_eq!(
-            updated.and_then(|entry| entry.answer),
-            Some("B!".to_owned())
+            path.first().and_then(|entry| entry.answer.as_deref()),
+            Some("B!")
         );
         context
             .invalidate_unit_attempts("main.py", "main")
             .unwrap_or_default();
-        assert_eq!(context.decision_entry(1).ok().flatten(), None);
+        assert!(context.path_for(&scope).unwrap_or_default().is_empty());
     }
 
     #[test]
@@ -621,15 +594,17 @@ mod tests {
             .unwrap_or_default();
         context.record_source("a.py", "x").unwrap_or_default();
         context
-            .record_line(
+            .record_line_map(
                 "a.py",
-                1,
-                LineSlot {
-                    slot: "s".into(),
-                    target: Some("a.py".into()),
-                    scope: Some(scope),
-                    ..LineSlot::default()
-                },
+                IndexMap::from([(
+                    1,
+                    LineSlot {
+                        slot: "s".into(),
+                        target: Some("a.py".into()),
+                        scope: Some(scope),
+                        ..LineSlot::default()
+                    },
+                )]),
             )
             .unwrap_or_default();
         context
@@ -663,7 +638,7 @@ mod tests {
         let context = RunContext::new();
         let worker = context.python_worker().unwrap();
         let tree = serde_json::json!({ "_type": "Module", "body": [], "type_ignores": [] });
-        let call = crate::python_worker::PythonCall::new(&jev_sdk::signal::Signal::never());
+        let call = crate::python_worker::PythonCall::new(&Signal::never());
         let operation = crate::python_worker::PythonOperation::Unparse;
         assert!(worker.run(operation, &tree, call.clone()).await.is_ok());
         assert!(worker.alive());

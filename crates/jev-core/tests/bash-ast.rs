@@ -8,9 +8,9 @@ use jev_core::bash_ast::{
 use jev_core::decisions::{Decisions, State};
 use jev_core::generation::GenerateOptions;
 use jev_core::run_context::RunContext;
+use jev_core::testing::{self, ScriptedProvider};
 use jev_core::types::{DecisionEventData, Decoder};
-use jev_sdk::testing::{self, ScriptedProvider};
-use jev_sdk::{AbortController, ApiError, Signal};
+use jev_core::{AbortController, ApiError, Error, Signal};
 use serde_json::json;
 
 fn command(program: &str, args: &[&str]) -> BashAst {
@@ -206,7 +206,7 @@ async fn validation_rejects_bad_syntax_and_cancellation() {
         validate_bash_source("echo hi", &controller.signal())
             .await
             .unwrap_err(),
-        jev_sdk::Error::Cancelled { .. }
+        Error::Cancelled { .. }
     ));
 }
 
@@ -538,7 +538,7 @@ async fn oversized_requests_invalid_plans_and_observer_errors_are_not_ignored() 
     );
     let provider = scripted(|_, _, _| "plan_0".into());
     let decisions = make_decisions(provider, &Signal::never(), 50).observe(Arc::new(|_| {
-        Box::pin(async { Err(jev_sdk::Error::failed("observer failed")) })
+        Box::pin(async { Err(Error::failed("observer failed")) })
     }));
     assert_eq!(
         generate_bash_ast(
@@ -555,7 +555,7 @@ async fn oversized_requests_invalid_plans_and_observer_errors_are_not_ignored() 
     let provider = scripted(|_, _, _| "plan_0".into());
     let options = GenerateOptions {
         on_text: Some(Arc::new(|_| {
-            Box::pin(async { Err(jev_sdk::Error::failed("text observer failed")) })
+            Box::pin(async { Err(Error::failed("text observer failed")) })
         })),
         ..make_options()
     };
@@ -583,17 +583,6 @@ async fn oversized_requests_invalid_plans_and_observer_errors_are_not_ignored() 
         )
         .await
         .unwrap_err(),
-        jev_sdk::Error::Cancelled { .. }
+        Error::Cancelled { .. }
     ));
-}
-
-#[test]
-fn public_types_and_generation_futures_are_send() {
-    fn assert_send<T: Send>(_: T) {}
-    let decisions = make_decisions(scripted(|_, _, _| "plan_0".into()), &Signal::never(), 50);
-    let state = state("Run main.py.");
-    let options = make_options();
-    assert_send(generate_bash_ast(&decisions, &state, "command", &options));
-    assert_send(command("echo", &["hello"]));
-    assert_send(validate_bash_source("echo hi", &Signal::never()));
 }

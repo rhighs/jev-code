@@ -5,15 +5,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
-use jev_sdk::{DecisionProvider, Error, Result};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use tokio::process::Command;
 
+use crate::client::DecisionProvider;
 use crate::env;
-use crate::harness::{EventHook, Harness, HarnessOptions, JournalDirectory, Verification};
+use crate::error::{Error, Result};
+use crate::harness::{Harness, HarnessOptions, JournalDirectory, Verification};
 use crate::timing;
-use crate::tools;
 use crate::types::RunStatus;
 
 mod checkers;
@@ -107,7 +107,6 @@ pub struct TaskLimits {
 #[derive(Clone)]
 pub struct EvalTask {
     pub name: String,
-    pub dir: PathBuf,
     pub prompt: String,
     pub stage: String,
     pub limits: TaskLimits,
@@ -184,7 +183,6 @@ pub async fn load_task(dir: &Path, checker: Option<Checker>) -> Result<EvalTask>
     };
     Ok(EvalTask {
         name,
-        dir: dir.to_path_buf(),
         prompt: prompt.to_owned(),
         stage: stage.to_owned(),
         limits,
@@ -247,7 +245,6 @@ pub struct RunEvalOptions {
     pub tasks_dir: PathBuf,
     pub only: Option<String>,
     pub checker: Option<Checker>,
-    pub on_event: Option<EventHook>,
     pub on_record: Option<RecordHook>,
     pub search_width: usize,
 }
@@ -261,7 +258,6 @@ impl RunEvalOptions {
             tasks_dir: default_tasks_dir(),
             only: None,
             checker: None,
-            on_event: None,
             on_record: None,
             search_width: 1,
         }
@@ -294,7 +290,6 @@ pub async fn run_eval(opts: RunEvalOptions) -> Result<Vec<EvalRecord>> {
             .prefix(&format!("jev-eval-{}-", task.name))
             .tempdir()?;
         let mut harness = HarnessOptions::new(workspace.path(), Arc::clone(&opts.provider));
-        harness.tools = Some(tools::built_in_tools());
         harness.journal_directory =
             JournalDirectory::Directory(dir.join("journals").join(&task.name));
         if let Some(limit) = task.limits.max_turns {
@@ -311,7 +306,6 @@ pub async fn run_eval(opts: RunEvalOptions) -> Result<Vec<EvalRecord>> {
         }
         harness.authorize = Some(Arc::new(|_, _, _| Box::pin(async { Ok(true) })));
         harness.search_width = opts.search_width;
-        harness.on_event = opts.on_event.clone();
         let checker = Arc::clone(&task.check);
         harness.verify = Some(Arc::new(move |workspace| {
             let check = checker(workspace);

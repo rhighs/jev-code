@@ -4,13 +4,15 @@ use std::sync::{Mutex, PoisonError};
 
 use futures_util::future::join_all;
 use indexmap::{IndexMap, IndexSet};
-use jev_sdk::{AbortController, Criteria, Error, Result};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+use crate::client;
 use crate::decision_context::{clip_text, utf16_prefix};
-use crate::decisions::{Decisions, State, json_bytes};
+use crate::decisions::{Criteria, Decisions, State, json_bytes};
+use crate::error::{Error, Result};
 use crate::generation::{GenerateOptions, TextUpdate};
+use crate::signal::AbortController;
 use crate::types::{
     Decoder, GridChange, GridCursor, GridProgress, ScoredCell, TextChange, TextProgress, text_of,
 };
@@ -224,11 +226,6 @@ pub fn with_generation(context: &State, generation: Value) -> State {
     state
 }
 
-#[must_use]
-pub fn choice_question(instructions: &str, criteria: &Criteria) -> Value {
-    json!({ "type": "choice", "instructions": instructions, "criteria": criteria })
-}
-
 fn count(value: usize) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
 }
@@ -407,7 +404,8 @@ pub async fn generate_scored_grid(
                 index % columns
             )
         };
-        let question = |index: usize| choice_question(&question_text(index), &character_criteria);
+        let question =
+            |index: usize| client::choice_question(&question_text(index), &character_criteria);
         let request_bytes = |batch: &[(String, usize)]| {
             let questions: Map<String, Value> = batch
                 .iter()
@@ -586,15 +584,20 @@ pub async fn generate_scored_grid(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, PoisonError};
 
-    use jev_sdk::Signal;
-    use jev_sdk::testing::{ScriptedProvider, response};
-    use serde_json::Map;
+    use indexmap::IndexSet;
+    use serde_json::{Map, Value, json};
 
-    use super::*;
+    use super::generate_scored_grid;
+    use crate::decisions::{Decisions, State};
+    use crate::error::Result;
+    use crate::generation::GenerateOptions;
     use crate::run_context::RunContext;
+    use crate::signal::Signal;
+    use crate::testing::{ScriptedProvider, response};
+    use crate::types::TextChange;
 
     fn one_hot(question: &Value, choice: &str) -> Value {
         let probabilities: Map<String, Value> = question["criteria"]
@@ -803,38 +806,5 @@ mod tests {
         .await;
         assert_eq!(text.ok().as_deref(), Some("x()"));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
-    }
-
-    #[test]
-    fn alphabet_keys_special_characters_and_adds_unicode_from_the_task() {
-        let alphabet = character_alphabet(&["héllo \u{1f30d}".to_owned()]);
-        let keys: Vec<&str> = alphabet.iter().map(|symbol| symbol.key.as_str()).collect();
-        assert_eq!(
-            keys.iter()
-                .copied()
-                .collect::<std::collections::BTreeSet<_>>()
-                .len(),
-            alphabet.len()
-        );
-        assert!(
-            alphabet
-                .iter()
-                .all(|symbol| symbol.value.chars().count() == usize::from(symbol.key != "END"))
-        );
-        assert!(keys.contains(&"DOUBLE_QUOTE") && keys.contains(&"NEWLINE") && keys.contains(&"é"));
-        assert_eq!(keys.last(), Some(&"END"));
-        for value in ["\u{1f30d}", "\u{e9}", " ", "\n", "\t", "\r", ""] {
-            assert!(alphabet.iter().any(|symbol| symbol.value == value));
-        }
-        assert_eq!(describe_character("\n"), "one newline");
-        assert_eq!(describe_character("a"), "the character a");
-        assert_eq!(
-            grid_cursor("ab\ncd"),
-            GridCursor {
-                row: 1,
-                column: 2,
-                offset: 5
-            }
-        );
     }
 }

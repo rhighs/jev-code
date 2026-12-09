@@ -1,11 +1,11 @@
 use std::collections::HashSet;
 
 use indexmap::IndexMap;
-use jev_sdk::Result;
 use serde_json::json;
 
 use super::Verification;
 use super::run::Run;
+use crate::error::Result;
 use crate::generation::GenerateOptions;
 use crate::python_generation::{self, RepairOutcome, RepairedPython};
 use crate::python_units::{self, FailureAttribution};
@@ -176,7 +176,6 @@ impl Run<'_> {
             });
         };
         self.decisions
-            .resources()
             .race(async {
                 Ok(verify(self.context.workspace.clone())
                     .await

@@ -1,15 +1,17 @@
 use indexmap::IndexSet;
-use jev_sdk::{Criteria, Result};
 use serde_json::{Value, json};
 
+use crate::bash_ast::quote;
 use crate::decision_context::{
     DECISION_COMPACTION, MAX_DECISION_REQUEST_BYTES, decision_choice_bytes, fit_decision_state,
 };
-use crate::decisions::{Decisions, State};
+use crate::decisions::{Criteria, Decisions, State};
+use crate::error::Result;
 use crate::generation::NoteHook;
 use crate::pattern::Pattern;
 use crate::summary::completion_summary;
 use crate::types::ToolRecord;
+use crate::vocab::capitalize;
 
 static TASK_FILES: Pattern =
     Pattern::new(r"[\w./-]+\.(?:py|[cm]?[jt]sx?|sh|json|md|txt|html|css|rs|go|java|rb|c|cpp)\b");
@@ -23,17 +25,6 @@ static QUOTED: Pattern = Pattern::new(r#"`([^`\n]+)`|"([^"\n]+)""#);
 static BACKTICKED: Pattern = Pattern::new(r"`([^`\n]+)`");
 static WORDS: Pattern = Pattern::new(r"[\p{L}\p{N}]+");
 const IGNORED: &str = "a an the create make write simple program script file python python3 javascript typescript hello-world run it with to verify test and world";
-
-fn capitalize(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
-}
-
-fn quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
 
 struct Planner<'a> {
     decisions: &'a Decisions,

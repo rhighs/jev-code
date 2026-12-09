@@ -3,12 +3,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
-use jev_sdk::{Error, Result, RunLimits, Signal};
-
 use super::events::{self, Events};
 use super::{Conversation, Harness, JournalDirectory};
 use crate::decisions::Decisions;
+use crate::error::{Error, Result};
 use crate::run_context::RunContext;
+use crate::signal::Signal;
 use crate::timing;
 use crate::types::{
     EndData, EventBody, Limits, ResumeInfo, RunResult, RunStatus, StartData, ToolContext,
@@ -55,10 +55,7 @@ impl<'a> Run<'a> {
             &signal,
             harness.options.concurrency,
             run_context.clone(),
-            seed.map(|seed| RunLimits {
-                decisions: seed.requests,
-                ..RunLimits::default()
-            }),
+            seed.map(|seed| seed.requests),
         );
         let sink = events.clone();
         let decisions = decisions.observe(Arc::new(move |data| {
@@ -67,8 +64,6 @@ impl<'a> Run<'a> {
         }));
         let mut context = tool_context(harness, harness.options.workspace.clone(), signal);
         context.run_context = run_context;
-        let budget = decisions.clone();
-        context.assert_requests = Some(Arc::new(move |count| budget.assert_request_budget(count)));
         let output = events.clone();
         context.on_output = Some(Arc::new(move |stream, text| {
             let output = output.clone();
@@ -266,8 +261,8 @@ impl<'a> Run<'a> {
                 turns: result.turns,
                 requests: result.requests,
                 usage: result.usage,
-                started_at: result.started_at.clone().into(),
-                ended_at: result.ended_at.clone().into(),
+                started_at: result.started_at.clone(),
+                ended_at: result.ended_at.clone(),
                 duration_ms: result.duration_ms,
             }))
             .await?;

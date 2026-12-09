@@ -12,19 +12,11 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use std::borrow::Cow;
 
-pub const PROSE_WIDTH: u16 = 120;
+pub(crate) const PROSE_WIDTH: u16 = 120;
 
-pub fn render(text: &str, theme: Theme, width: usize) -> Vec<Line<'static>> {
+pub(crate) fn render(text: &str, theme: Theme, width: usize) -> Vec<Line<'static>> {
     let viewport = u16::try_from(width.max(8)).unwrap_or(u16::MAX);
-    render_with(text, theme, viewport, viewport.min(PROSE_WIDTH))
-}
-
-pub fn render_full_width(text: &str, theme: Theme, width: usize) -> Vec<Line<'static>> {
-    let viewport = u16::try_from(width.max(8)).unwrap_or(u16::MAX);
-    render_with(text, theme, viewport, viewport)
-}
-
-fn render_with(text: &str, theme: Theme, viewport: u16, prose: u16) -> Vec<Line<'static>> {
+    let prose = viewport.min(PROSE_WIDTH);
     let source = if is_clean(text) {
         Cow::Borrowed(text)
     } else {
@@ -110,7 +102,7 @@ impl Callout {
             BlockQuoteKind::Note => ("note", Role::Info),
             BlockQuoteKind::Tip => ("tip", Role::Info),
             BlockQuoteKind::Important => ("important", Role::Info),
-            BlockQuoteKind::Warning => ("warning", Role::FeedbackWarning),
+            BlockQuoteKind::Warning => ("warning", Role::Warning),
             BlockQuoteKind::Caution => ("caution", Role::FeedbackError),
         };
         Self { label, role }
@@ -1308,7 +1300,12 @@ mod tests {
 
     #[test]
     fn renders_gfm_tables_callouts_and_osc8_links() {
-        let theme = Theme::new(ColorTier::TrueColor, GlyphTier::Blocks).with_links(true);
+        let theme = Theme::detect(|name| match name {
+            "JEV_COLOR" => Some("truecolor".to_owned()),
+            "JEV_GLYPHS" => Some("blocks".to_owned()),
+            "JEV_HYPERLINKS" => Some("on".to_owned()),
+            _ => None,
+        });
         let table = text("| a | b |\n|---|---|\n| 1 | 2 |", theme, 40);
         assert!(table[0].starts_with('╭'), "{table:?}");
         assert!(

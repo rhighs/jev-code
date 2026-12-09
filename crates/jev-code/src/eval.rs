@@ -3,11 +3,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use clap::Parser;
+use jev_core::Error;
+use jev_core::Result;
 use jev_core::eval;
 use jev_core::eval::EvalRecord;
 use jev_core::timing;
-use jev_sdk::Error;
-use jev_sdk::Result;
 
 use super::Environment;
 

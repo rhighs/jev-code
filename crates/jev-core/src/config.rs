@@ -92,10 +92,7 @@ impl Drop for RawMode {
 }
 
 pub fn prompt_secret(question: &str) -> io::Result<Option<String>> {
-    if !crate::terminal_style::is_interactive_tty(
-        io::stdin().is_terminal(),
-        io::stderr().is_terminal(),
-    ) {
+    if !(io::stdin().is_terminal() && io::stderr().is_terminal()) {
         return Ok(None);
     }
     let mut out = io::stderr().lock();
@@ -168,8 +165,16 @@ where
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::io;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
 
-    use super::*;
+    use indexmap::IndexMap;
+
+    use super::{
+        Config, config_dir, config_path, read_config, resolve_api_key, write_config,
+        write_secret_json,
+    };
 
     fn env(root: &Path) -> IndexMap<String, String> {
         [(

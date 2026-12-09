@@ -10,6 +10,12 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use jev_core::AbortController;
+use jev_core::ClientConfig;
+use jev_core::DecisionProvider;
+use jev_core::Error;
+use jev_core::Result;
+use jev_core::TypeSafeClient;
 use jev_core::ast_adapters;
 use jev_core::config;
 use jev_core::env;
@@ -17,12 +23,6 @@ use jev_core::harness::HarnessOptions;
 use jev_core::harness::JournalDirectory;
 use jev_core::print::PrintOptions;
 use jev_core::types::RunStatus;
-use jev_sdk::AbortController;
-use jev_sdk::ClientConfig;
-use jev_sdk::DecisionProvider;
-use jev_sdk::Error;
-use jev_sdk::Result;
-use jev_sdk::TypeSafeClient;
 use jev_tui::terminal::ScreenMode;
 use jev_tui::theme::Theme;
 use tokio::io::AsyncBufReadExt;
@@ -108,11 +108,10 @@ impl Environment {
             base_url: Some(
                 self.get("TYPESAFE_BASE_URL")
                     .filter(|url| !url.trim().is_empty())
-                    .unwrap_or_else(|| jev_sdk::client::DEFAULT_BASE_URL.to_owned()),
+                    .unwrap_or_else(|| jev_core::client::DEFAULT_BASE_URL.to_owned()),
             ),
             default_model: self.get("TYPESAFE_DEFAULT_MODEL"),
             timeout_ms: Some(30_000),
-            ..ClientConfig::default()
         })
         .map_err(|error| Error::failed(error.to_string()))?;
         Ok(Arc::new(client))
@@ -201,7 +200,7 @@ async fn one_shot(
         json: args.json,
         signal: signal.clone(),
         confirm: tty.then(|| {
-            Arc::new(|_, _, signal: jev_sdk::Signal| {
+            Arc::new(|_, _, signal: jev_core::Signal| {
                 Box::pin(async move {
                     let mut line = String::new();
                     let mut stdin = BufReader::new(tokio::io::stdin());

@@ -4,9 +4,10 @@ use std::time::Duration;
 use indexmap::IndexMap;
 
 use futures_util::future::BoxFuture;
-use jev_sdk::Signal;
 
 use crate::decision_context::PENDING;
+use crate::error::Result;
+use crate::signal::Signal;
 
 use super::core::{self, Builtin, Dialect, Expr, ExprSyntax, Features, Program, Stmt, ValueType};
 use super::toolchain::{self, ToolRun};
@@ -105,7 +106,7 @@ pub fn render(program: &Program) -> String {
     }
 }
 
-fn validate<'a>(source: &'a str, signal: &'a Signal) -> BoxFuture<'a, jev_sdk::Result<()>> {
+fn validate<'a>(source: &'a str, signal: &'a Signal) -> BoxFuture<'a, Result<()>> {
     Box::pin(async move {
         let dir = toolchain::temp_dir("jev-ruby-")?;
         let path = dir.path().join("main.rb");

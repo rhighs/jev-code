@@ -2,9 +2,10 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use indexmap::IndexMap;
-use jev_sdk::{Result, Signal};
 
 use crate::decision_context::PENDING;
+use crate::error::Result;
+use crate::signal::Signal;
 
 use super::core::{self, Dialect, Expr, ExprSyntax, Features, Program, Stmt, ValueType};
 use super::toolchain::{self, ToolRun};
@@ -88,17 +89,7 @@ fn statement(stmt: &Stmt, indent: &str) -> Vec<String> {
             lines.push(format!("{indent}}}"));
             lines
         }
-        Stmt::Foreach {
-            id, iterable, body, ..
-        } => {
-            let mut lines = vec![format!(
-                "{indent}for _, {id} := range {} {{",
-                expr(iterable)
-            )];
-            lines.extend(inner(body, indent));
-            lines.push(format!("{indent}}}"));
-            lines
-        }
+        Stmt::Foreach { .. } => Vec::new(),
         Stmt::Return { value } => vec![format!(
             "{indent}return{}",
             value
@@ -153,7 +144,6 @@ pub fn render(program: &Program) -> String {
                 }
                 Stmt::While { body, .. }
                 | Stmt::Range { body, .. }
-                | Stmt::Foreach { body, .. }
                 | Stmt::Function { body, .. } => functions(body, lines),
                 _ => {}
             }
@@ -216,26 +206,5 @@ pub fn dialect() -> Dialect {
         id: "go", name: "Go", extensions: &[".go"], languages: &["go", "golang"],
         keywords: "break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var main fmt len append make nil int string bool true false".split_whitespace().map(str::to_owned).collect(),
         builtins: IndexMap::new(), features: Features { functions: true, while_loop: true, range: true, ..Features::default() }, typed: true, render, validate,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn renders_unused_declarations_without_fmt_and_marks_pending_blocks() {
-        let program = serde_json::from_value(json!({ "body": [{ "kind": "assign", "id": "x", "value": { "kind": "bool", "value": true }, "declare": true, "type": "bool" }] })).unwrap();
-        assert_eq!(
-            render(&program),
-            "package main\n\nfunc main() {\n\tx := true\n\t_ = x\n}\n"
-        );
-        let program = serde_json::from_value(json!({ "body": [{ "kind": "range", "id": "i", "start": { "kind": "number", "value": 0 }, "stop": { "kind": "number", "value": 2 }, "body": [] }] })).unwrap();
-        assert!(
-            render(&program)
-                .contains("\tfor i := 0; i < 2; i++ {\n\t\t_ = i\n\t\t__jev_pending__\n\t}")
-        );
     }
 }

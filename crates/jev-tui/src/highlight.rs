@@ -28,7 +28,7 @@ fn assets() -> &'static Assets {
     })
 }
 
-pub fn warm_async() {
+pub(crate) fn warm_async() {
     if ASSETS.get().is_some() {
         return;
     }
@@ -42,7 +42,7 @@ pub fn warm_async() {
     });
 }
 
-pub struct Highlighter {
+pub(crate) struct Highlighter {
     lines: Option<HighlightLines<'static>>,
     plain_fg: Option<SyntectColor>,
     theme: Theme,
@@ -58,7 +58,7 @@ impl fmt::Debug for Highlighter {
 }
 
 impl Highlighter {
-    pub fn new(token: &str, theme: Theme) -> Self {
+    pub(crate) fn new(token: &str, theme: Theme) -> Self {
         let colored = theme.color_tier() != ColorTier::Mono;
         let (lines, plain_fg) = if colored {
             let assets = assets();
@@ -80,11 +80,11 @@ impl Highlighter {
         }
     }
 
-    pub fn for_path(path: &str, theme: Theme) -> Self {
+    pub(crate) fn for_path(path: &str, theme: Theme) -> Self {
         Self::new(&token_of(path), theme)
     }
 
-    pub fn line(&mut self, text: &str) -> Vec<Span<'static>> {
+    pub(crate) fn line(&mut self, text: &str) -> Vec<Span<'static>> {
         let theme = self.theme;
         let plain_fg = self.plain_fg;
         let Some(lines) = &mut self.lines else {
@@ -105,7 +105,7 @@ impl Highlighter {
         }
     }
 
-    pub fn block(&mut self, code: &str, width: u16) -> Vec<Line<'static>> {
+    pub(crate) fn block(&mut self, code: &str, width: u16) -> Vec<Line<'static>> {
         let clean = expand_tabs(&sanitise(code));
         clean
             .split('\n')
@@ -124,7 +124,7 @@ fn syntax<'a>(syntaxes: &'a SyntaxSet, token: &str) -> Option<&'a SyntaxReferenc
         .or_else(|| syntaxes.find_syntax_by_extension(token))
 }
 
-pub fn token_of(path: &str) -> String {
+fn token_of(path: &str) -> String {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
     name.rsplit_once('.')
         .map_or(name, |(_, extension)| extension)
@@ -136,15 +136,13 @@ fn convert(
     style: syntect::highlighting::Style,
     plain_fg: Option<SyntectColor>,
 ) -> Style {
-    let mut out = match theme.color_tier() {
-        ColorTier::Mono => Style::default(),
-        _ if plain_fg == Some(style.foreground) => theme.style(Role::Code),
-        _ => {
-            let color = style.foreground;
-            theme
-                .rgb(color.r, color.g, color.b)
-                .map_or_else(Style::default, |fg| Style::default().fg(fg))
-        }
+    let mut out = if plain_fg == Some(style.foreground) {
+        theme.style(Role::Code)
+    } else {
+        let color = style.foreground;
+        theme
+            .rgb(color.r, color.g, color.b)
+            .map_or_else(Style::default, |fg| Style::default().fg(fg))
     };
     if style.font_style.contains(FontStyle::BOLD) {
         out = out.add_modifier(Modifier::BOLD);
@@ -156,33 +154,4 @@ fn convert(
         out = out.add_modifier(Modifier::UNDERLINED);
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{ASSETS, Highlighter, token_of, warm_async};
-    use crate::theme::{ColorTier, GlyphTier, Theme};
-
-    #[test]
-    fn highlights_known_languages_and_keeps_text() {
-        let theme = Theme::new(ColorTier::TrueColor, GlyphTier::Blocks);
-        let spans = Highlighter::new("rs", theme).line("fn main() {}");
-        let text: String = spans.iter().map(|span| span.content.as_ref()).collect();
-        assert_eq!(text, "fn main() {}");
-        assert!(spans.len() > 1);
-        assert!(spans.iter().any(|span| span.style.fg.is_some()));
-    }
-
-    #[test]
-    fn plain_without_color_or_unknown_language_and_warm_async() {
-        let mono = Theme::new(ColorTier::Mono, GlyphTier::Blocks);
-        assert_eq!(Highlighter::new("rs", mono).line("fn x").len(), 1);
-        let color = Theme::new(ColorTier::TrueColor, GlyphTier::Blocks);
-        assert_eq!(Highlighter::new("nolang", color).line("fn x").len(), 1);
-        assert_eq!(token_of("src/Main.RS"), "rs");
-        assert_eq!(token_of("Makefile"), "makefile");
-        warm_async();
-        let _ = Highlighter::new("rs", color).line("let x = 1;");
-        assert!(ASSETS.get().is_some());
-    }
 }

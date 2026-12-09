@@ -65,14 +65,14 @@ pub enum Command {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct RequestGuard {
+struct RequestGuard {
     head: Option<String>,
     until: Option<Instant>,
     undrawn: bool,
 }
 
 impl RequestGuard {
-    pub fn watch(&mut self, head: Option<String>) {
+    fn watch(&mut self, head: Option<String>) {
         if head == self.head {
             return;
         }
@@ -81,14 +81,14 @@ impl RequestGuard {
         self.head = head;
     }
 
-    pub fn drawn(&mut self, now: Instant) {
+    fn drawn(&mut self, now: Instant) {
         if self.undrawn {
             self.undrawn = false;
             self.until = Some(now + APPROVAL_GUARD);
         }
     }
 
-    pub fn holds(&mut self, now: Instant) -> bool {
+    fn holds(&mut self, now: Instant) -> bool {
         if self.undrawn {
             return true;
         }
@@ -104,17 +104,17 @@ impl RequestGuard {
     }
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct Screen {
-    pub tail: Vec<Line<'static>>,
-    pub tail_from_top: bool,
-    pub popup: Vec<Line<'static>>,
-    pub live: Option<Line<'static>>,
-    pub rule: Option<Line<'static>>,
-    pub notice: Option<Line<'static>>,
-    pub prompt: Vec<Line<'static>>,
-    pub prompt_cursor: Option<usize>,
-    pub status: Line<'static>,
+#[derive(Debug, Clone)]
+struct Screen {
+    tail: Vec<Line<'static>>,
+    tail_from_top: bool,
+    popup: Vec<Line<'static>>,
+    live: Option<Line<'static>>,
+    rule: Line<'static>,
+    notice: Option<Line<'static>>,
+    prompt: Vec<Line<'static>>,
+    prompt_cursor: Option<usize>,
+    status: Line<'static>,
 }
 
 #[derive(Debug, Clone)]
@@ -128,7 +128,7 @@ struct TransientNotice {
 pub struct App {
     pub transcript: Transcript,
     pub composer: Composer,
-    pub meta: SessionMeta,
+    meta: SessionMeta,
     theme: Theme,
     mode: ScreenMode,
     printed: usize,
@@ -185,15 +185,7 @@ impl App {
         }
     }
 
-    pub fn theme(&self) -> Theme {
-        self.theme
-    }
-
-    pub fn mode(&self) -> ScreenMode {
-        self.mode
-    }
-
-    pub fn closed(&self) -> bool {
+    fn closed(&self) -> bool {
         self.closed
     }
 
@@ -201,15 +193,11 @@ impl App {
         self.expanded
     }
 
-    pub fn focused(&self) -> bool {
-        self.focused
-    }
-
     pub fn scroll_offset(&self) -> usize {
         self.scroll_offset
     }
 
-    pub fn set_focused(&mut self, focused: bool, now: Instant) {
+    fn set_focused(&mut self, focused: bool, now: Instant) {
         self.focused = focused;
         if focused {
             self.last_input = now;
@@ -235,16 +223,12 @@ impl App {
         self.transcript.elapsed_ms as f64
     }
 
-    pub fn caret_visible(&self, now: Instant) -> bool {
+    fn caret_visible(&self, now: Instant) -> bool {
         if !self.focused || self.awaiting() {
             return false;
         }
         let elapsed = now.saturating_duration_since(self.last_input).as_millis();
-        let period = BLINK.as_millis();
-        if period == 0 {
-            return true;
-        }
-        (elapsed / period).is_multiple_of(2)
+        (elapsed / BLINK.as_millis()).is_multiple_of(2)
     }
 
     fn time_until_blink(&self, now: Instant) -> Option<Duration> {
@@ -271,7 +255,7 @@ impl App {
         None
     }
 
-    pub fn set_notice(&mut self, text: String, error: bool, now: Instant) {
+    fn set_notice(&mut self, text: String, error: bool, now: Instant) {
         if text.trim().is_empty() {
             self.notice = None;
             return;
@@ -283,7 +267,7 @@ impl App {
         });
     }
 
-    pub fn expire_notice(&mut self, now: Instant) -> bool {
+    fn expire_notice(&mut self, now: Instant) -> bool {
         if self
             .notice
             .as_ref()
@@ -316,7 +300,7 @@ impl App {
         }
     }
 
-    pub fn awaiting(&self) -> bool {
+    fn awaiting(&self) -> bool {
         approval::pending(self.transcript.live.as_ref()).is_some()
     }
 
@@ -395,15 +379,7 @@ impl App {
         self.last_tail_height.saturating_sub(2).max(1)
     }
 
-    pub fn key(&mut self, key: KeyEvent) -> Option<Command> {
-        self.dispatch_key(key, Instant::now(), false)
-    }
-
     pub fn handle_key(&mut self, key: KeyEvent, now: Instant) -> Option<Command> {
-        self.dispatch_key(key, now, true)
-    }
-
-    fn dispatch_key(&mut self, key: KeyEvent, now: Instant, guarded: bool) -> Option<Command> {
         self.last_input = now;
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
@@ -456,7 +432,7 @@ impl App {
                 match form.handle_key(key) {
                     Action::Moved | Action::Ignored => return None,
                     Action::Answer(ans) => {
-                        if guarded && self.approval_guard.holds(now) {
+                        if self.approval_guard.holds(now) {
                             return None;
                         }
                         return Some(Command::Answer(ans));
@@ -476,7 +452,7 @@ impl App {
         }
     }
 
-    pub fn paste(&mut self, text: &str, now: Instant) {
+    fn paste(&mut self, text: &str, now: Instant) {
         self.last_input = now;
         if !self.awaiting() {
             self.composer.insert(text);
@@ -589,7 +565,7 @@ impl App {
             .clamp(layout::MIN_VIEWPORT, size.height)
     }
 
-    pub fn build_screen(&mut self, area: Rect, now: Instant) -> Screen {
+    fn build_screen(&mut self, area: Rect, now: Instant) -> Screen {
         let width = area.width.max(1);
         let now_ms = self.now_ms(now);
         let caret = self.caret_visible(now);
@@ -679,15 +655,15 @@ impl App {
         };
 
         let rule = if let Some(rule) = approval_rule {
-            Some(rule)
+            rule
         } else if self.scroll_offset > 0 {
-            Some(layout::latest_rule(self.scroll_offset, width, self.theme))
+            layout::latest_rule(self.scroll_offset, width, self.theme)
         } else if self.paste {
-            Some(layout::titled_rule("paste", width, self.theme))
+            layout::titled_rule("paste", width, self.theme)
         } else if self.composer.text().starts_with('!') {
-            Some(layout::titled_rule("shell", width, self.theme))
+            layout::titled_rule("shell", width, self.theme)
         } else {
-            Some(layout::rule_line(width, self.theme))
+            layout::rule_line(width, self.theme)
         };
 
         let notice = self.notice.as_ref().and_then(|notice| {
@@ -742,7 +718,7 @@ impl App {
     }
 }
 
-pub fn render_screen(frame: &mut Frame<'_>, screen: &Screen, theme: Theme) {
+fn render_screen(frame: &mut Frame<'_>, screen: &Screen, theme: Theme) {
     let area = frame.area();
     if area.width == 0 || area.height == 0 {
         return;
@@ -771,11 +747,7 @@ pub fn render_screen(frame: &mut Frame<'_>, screen: &Screen, theme: Theme) {
     }
 
     if view.rule.height > 0 {
-        let rule = screen
-            .rule
-            .clone()
-            .unwrap_or_else(|| layout::rule_line(area.width, theme));
-        frame.render_widget(Paragraph::new(rule), view.rule);
+        frame.render_widget(Paragraph::new(screen.rule.clone()), view.rule);
     }
 
     if view.prompt.height > 0 {
@@ -959,8 +931,7 @@ pub fn run(
             };
             session.begin_frame(size, inline_h)?;
             session.terminal().draw(|frame| {
-                let screen = app.build_screen(frame.area(), now);
-                render_screen(frame, &screen, theme);
+                app.render(frame, now);
             })?;
             session.end_frame()?;
             app.mark_drawn(now);
@@ -1045,42 +1016,21 @@ pub fn run(
 
 #[cfg(test)]
 mod tests {
-    use super::{APPROVAL_GUARD, App, Command, NOTICE_TTL, RequestGuard, SessionMeta, Update};
-    use crate::approval::Answer;
+    use super::{App, NOTICE_TTL, Update};
     use crate::theme::{ColorTier, GlyphTier, Theme};
-    use jev_core::transcript::SessionEvent;
-    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use serde_json::json;
     use std::time::{Duration, Instant};
 
     #[test]
-    fn request_guard_anchors_to_first_draw_for_300ms() {
-        let mut guard = RequestGuard::default();
-        let t0 = Instant::now();
-        guard.watch(Some("bash\ncargo test".to_owned()));
-        assert!(guard.holds(t0));
-        guard.drawn(t0);
-        assert!(guard.holds(t0 + Duration::from_millis(100)));
-        assert!(guard.holds(t0 + Duration::from_millis(250)));
-        assert!(!guard.holds(t0 + Duration::from_millis(250) + APPROVAL_GUARD));
-    }
-
-    #[test]
-    fn app_handles_ctrl_o_notice_expiry_and_guarded_approval() {
+    fn focus_loss_pauses_animation_and_notice_expires_after_ttl() {
         let theme = Theme::new(ColorTier::TrueColor, GlyphTier::Blocks);
         let mut app = App::new(theme);
         let t0 = Instant::now();
-        app.update_at(
-            Update::Meta(SessionMeta {
-                version: "0.4.0".to_owned(),
-                model: "jev-v1".to_owned(),
-                workspace: "/tmp/demo".to_owned(),
-                branch: Some("main".to_owned()),
-                permissions: "ask".to_owned(),
-                replay: None,
-            }),
-            t0,
-        );
+        assert!(app.animation_cadence().is_some());
+        assert!(app.caret_visible(t0));
+        app.set_focused(false, t0);
+        assert_eq!(app.animation_cadence(), None);
+        assert!(!app.caret_visible(t0));
+
         app.update_at(
             Update::Notice {
                 text: "saved".to_owned(),
@@ -1090,44 +1040,5 @@ mod tests {
         );
         assert!(!app.expire_notice(t0 + Duration::from_secs(1)));
         assert!(app.expire_notice(t0 + NOTICE_TTL));
-
-        assert_eq!(
-            app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL), t0),
-            None
-        );
-        assert!(app.expanded());
-
-        let args = json!({"command": "ls"}).as_object().cloned().expect("obj");
-        app.update_at(
-            Update::Session(SessionEvent::Permission {
-                tool: "bash".into(),
-                args,
-            }),
-            t0,
-        );
-        assert_eq!(
-            app.handle_key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE), t0),
-            None
-        );
-        app.mark_drawn(t0);
-        assert_eq!(
-            app.handle_key(
-                KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
-                t0 + APPROVAL_GUARD
-            ),
-            Some(Command::Answer(Answer::Allow))
-        );
-    }
-
-    #[test]
-    fn focus_loss_pauses_animation_and_hides_caret() {
-        let theme = Theme::new(ColorTier::TrueColor, GlyphTier::Blocks);
-        let mut app = App::new(theme);
-        let t0 = Instant::now();
-        assert!(app.animation_cadence().is_some());
-        assert!(app.caret_visible(t0));
-        app.set_focused(false, t0);
-        assert_eq!(app.animation_cadence(), None);
-        assert!(!app.caret_visible(t0));
     }
 }

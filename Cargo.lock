@@ -514,12 +514,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "futures-sink"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1944426bf7d03f1d14f708785e4b33efd750b36d48a157b836b3efc15ede8e1d"
-
-[[package]]
 name = "futures-task"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -615,12 +609,6 @@ name = "httparse"
 version = "1.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
-
-[[package]]
-name = "httpdate"
-version = "1.0.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 
 [[package]]
 name = "hyper"
@@ -905,7 +893,6 @@ dependencies = [
  "futures-util",
  "indexmap",
  "jev-core",
- "jev-sdk",
  "jev-tui",
  "serde_json",
  "tempfile",
@@ -920,34 +907,19 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "indexmap",
- "jev-sdk",
+ "jev-core",
  "oxc_allocator",
  "oxc_parser",
  "oxc_span",
  "regex",
+ "reqwest",
  "rustix",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",
  "time",
  "tokio",
- "unicode-width",
-]
-
-[[package]]
-name = "jev-sdk"
-version = "0.5.1"
-dependencies = [
- "futures-util",
- "getrandom 0.4.3",
- "httpdate",
- "indexmap",
- "reqwest",
- "rustls",
- "serde",
- "serde_json",
- "tokio",
- "tokio-util",
  "webpki-roots",
 ]
 
@@ -2272,19 +2244,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c9cc2678c2cdd569ef8215e2afd7954ada2ae20b4fdd2c5fe6139a3b02d105db"
 dependencies = [
  "rustls",
- "tokio",
-]
-
-[[package]]
-name = "tokio-util"
-version = "0.7.20"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e464cf451ba96ebfc6f9b6542f17ee8b8956e33f1e40d9690624e59d7a7f8a4b"
-dependencies = [
- "bytes",
- "futures-core",
- "futures-sink",
- "pin-project-lite",
  "tokio",
 ]
 

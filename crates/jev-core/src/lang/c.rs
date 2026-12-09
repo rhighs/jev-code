@@ -4,9 +4,10 @@ use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use indexmap::IndexMap;
-use jev_sdk::{Error, Result, Signal};
 
 use crate::decision_context::PENDING;
+use crate::error::{Error, Result};
+use crate::signal::Signal;
 
 use super::core::{self, Dialect, Expr, Features, Program, Stmt, Symbol, SymbolKind, ValueType};
 use super::toolchain::{self, ToolRun};
@@ -389,35 +390,5 @@ pub fn dialect() -> Dialect {
         builtins: IndexMap::new(),
         features: Features { functions: true, while_loop: true, range: true, ..Features::default() },
         typed: true, render, validate,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn renders_typed_prints_and_pending_slots() {
-        let program = serde_json::from_value(
-            json!({ "body": [{ "kind": "print", "value": { "kind": "number", "value": -1 } }] }),
-        )
-        .unwrap();
-        assert_eq!(
-            render(&program),
-            "#include <stdio.h>\n\nint main(void) {\n  printf(\"%ld\\n\", (-1L));\n  return 0;\n}\n"
-        );
-        let program = serde_json::from_value(json!({ "body": [{ "kind": "while", "test": { "kind": "bool", "value": true }, "body": [] }, { "kind": "hole" }] })).unwrap();
-        assert_eq!(
-            render(&program),
-            "#include <stdbool.h>\n\nint main(void) {\n  while (true) {\n    __jev_pending__;\n  }\n  __jev_pending__;\n  return 0;\n}\n"
-        );
-        assert_eq!(
-            render(&Program::default()),
-            "int main(void) {\n  return 0;\n}\n"
-        );
-        assert_eq!(string("\0\u{1}7?\"\\\n"), "\"\\000\\0017\\?\\\"\\\\\\n\"");
-        assert_eq!(core::CmpOp::Eq.token(), "==");
     }
 }

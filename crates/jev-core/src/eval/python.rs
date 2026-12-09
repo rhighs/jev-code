@@ -3,20 +3,19 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use jev_sdk::{Error, Result};
 use rustix::process::{self, Pid, Signal};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::time::Instant;
 
 use crate::env;
+use crate::error::{Error, Result};
 
 pub type StartHook = Box<dyn FnMut() -> Result<Option<String>> + Send>;
 pub type LineHook = Box<dyn FnMut(&str) -> Result<Option<String>> + Send>;
 
 pub struct RunPythonOptions {
     pub timeout_ms: u64,
-    pub stdin: Option<String>,
     pub on_start: Option<StartHook>,
     pub on_line: Option<LineHook>,
 }
@@ -26,7 +25,6 @@ impl RunPythonOptions {
     pub fn new(timeout_ms: u64) -> Self {
         Self {
             timeout_ms,
-            stdin: None,
             on_start: None,
             on_line: None,
         }
@@ -144,13 +142,9 @@ pub async fn run_python(
         .take()
         .ok_or_else(|| Error::failed("Python stderr was not piped."))?;
     let mut input = VecDeque::new();
-    let close_input = opts.stdin.is_some();
-    if let Some(text) = opts.stdin.filter(|text| !text.is_empty()) {
-        input.push_back(text.into_bytes());
-    }
+    let close_input = opts.on_start.is_none() && opts.on_line.is_none();
     if let Some(start) = &mut opts.on_start
         && let Some(text) = start()?.filter(|text| !text.is_empty())
-        && !close_input
     {
         input.push_back(text.into_bytes());
     }

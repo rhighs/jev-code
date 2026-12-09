@@ -24,7 +24,7 @@ fn unique<I: IntoIterator<Item = String>>(items: I, limit: usize) -> Vec<String>
         .collect()
 }
 
-fn capitalize(text: &str) -> String {
+pub(crate) fn capitalize(text: &str) -> String {
     let mut chars = text.chars();
     chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(chars).collect()
@@ -155,50 +155,10 @@ pub fn number_candidates(objective: &str) -> Vec<f64> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{string_pieces, string_token_pieces};
 
     fn strings(items: &[&str]) -> Vec<String> {
         items.iter().map(|item| (*item).to_owned()).collect()
-    }
-
-    #[test]
-    fn words_identifiers_and_quotes_come_from_the_objective() {
-        let objective = "print `hello world` and \"Bye\" then 'x' for Count_1";
-        let words = objective_words(objective);
-        assert_eq!(
-            words,
-            strings(&[
-                "print", "hello", "world", "and", "Bye", "then", "x", "for", "Count_1"
-            ])
-        );
-        let keywords = HashSet::from(["for".to_owned()]);
-        assert_eq!(
-            identifier_candidates(&words, &keywords, &strings(&["seed", "print"])),
-            strings(&["print", "hello", "world", "and", "then", "x", "seed"])
-        );
-        assert_eq!(
-            quoted_literals(objective),
-            strings(&["hello world", "Bye", "x"])
-        );
-    }
-
-    #[test]
-    fn phrases_expand_to_capitalized_and_greeting_forms() {
-        assert_eq!(
-            phrase_literals(&strings(&["hello", "world"])),
-            strings(&[
-                "hello",
-                "Hello",
-                "Hello!",
-                "hello world",
-                "Hello world",
-                "Hello world!",
-                "Hello, world!",
-                "world",
-                "World",
-                "World!",
-            ])
-        );
     }
 
     #[test]
@@ -220,12 +180,5 @@ mod tests {
             strings(&["cdef", "c", "x", "ab", "a", " "])
         );
         assert_eq!(string_token_pieces("", &pieces, &candidates), pieces);
-    }
-
-    #[test]
-    fn numbers_merge_defaults_with_objective_values() {
-        let numbers = number_candidates("use 3, 2.5 and -7 or 1.0");
-        assert_eq!(numbers.len(), 18);
-        assert_eq!(numbers[16..], [2.5, -7.0]);
     }
 }

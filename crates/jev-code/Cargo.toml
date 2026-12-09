@@ -16,13 +16,13 @@ path = "src/main.rs"
 clap = { version = "4", features = ["derive"] }
 indexmap = "2"
 jev-core = { path = "../jev-core" }
-jev-sdk = { path = "../jev-sdk" }
 jev-tui = { path = "../jev-tui" }
 serde_json = "1"
 tokio = { version = "1", features = ["io-std", "io-util", "macros", "rt-multi-thread", "signal", "sync", "time"] }
 
 [dev-dependencies]
 futures-util = "0.3"
+jev-core = { path = "../jev-core", features = ["test-util"] }
 tempfile = "3"
 
 [lints]

@@ -4,11 +4,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use jev_sdk::{Error, Result};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, oneshot};
 
 use super::EventHook;
+use crate::error::{Error, Result};
 use crate::timing;
 use crate::types::{EventBody, HarnessEvent, uuid_v4};
 

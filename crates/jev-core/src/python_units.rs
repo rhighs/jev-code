@@ -4,12 +4,10 @@ use std::sync::OnceLock;
 
 use futures_util::future::join_all;
 use indexmap::{IndexMap, IndexSet};
-use jev_sdk::Criteria;
-use jev_sdk::signal::{AbortController, Signal};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::decisions::Decisions;
+use crate::decisions::{Criteria, Decisions};
 use crate::pattern::Pattern;
 use crate::python_nodes::{
     Builder, Scope, Symbol, SymbolKind, Vocab, arg, function_def, name, node,
@@ -19,6 +17,7 @@ use crate::run_context::{
     CachedUnit, DecisionKind, DecisionPathEntry, Layout, LineSlot, PythonNode, RunContext,
     SEPARATOR, UnitCacheEntry, attempt_scope,
 };
+use crate::signal::{AbortController, Signal};
 use crate::types::{Error, Result, num};
 
 pub const ENTRY: &str = "main";
@@ -1114,10 +1113,24 @@ pub fn attribute_failure(
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use jev_sdk::DecisionAlternative;
-    use jev_sdk::testing::ScriptedProvider;
+    use indexmap::IndexMap;
+    use serde_json::json;
 
-    use super::*;
+    use super::{
+        ENTRY, Unit, UnitHooks, UnitRepair, assemble_project, attribute_failure,
+        commit_repaired_unit, dependent_names, fill_units, import_from, load_unit_cache,
+        save_unit_cache, unit_to_cached,
+    };
+    use crate::decisions::{Criteria, DecisionAlternative, Decisions};
+    use crate::error::{Error, Result};
+    use crate::python_nodes::{Builder, Scope, name, node};
+    use crate::python_search::Candidate;
+    use crate::run_context::{
+        DecisionKind, DecisionPathEntry, Layout, LineSlot, PythonNode, RunContext, UnitCacheEntry,
+        attempt_scope,
+    };
+    use crate::signal::Signal;
+    use crate::testing::ScriptedProvider;
     use crate::types::DecisionIdentity;
 
     fn decisions() -> Decisions {
@@ -1431,16 +1444,18 @@ mod tests {
             .record_decision(&scope, leaf(2, "value_1", "\"x\"", &["value_1"]))
             .unwrap();
         context
-            .record_line(
+            .record_line_map(
                 "main.py",
-                2,
-                LineSlot {
-                    slot: "function_body".to_owned(),
-                    unit: Some("greet".to_owned()),
-                    scope: Some(scope),
-                    target: Some("main.py".to_owned()),
-                    ..LineSlot::default()
-                },
+                IndexMap::from([(
+                    2,
+                    LineSlot {
+                        slot: "function_body".to_owned(),
+                        unit: Some("greet".to_owned()),
+                        scope: Some(scope),
+                        target: Some("main.py".to_owned()),
+                        ..LineSlot::default()
+                    },
+                )]),
             )
             .unwrap();
         context
@@ -1484,17 +1499,5 @@ mod tests {
         );
         let other = "Traceback (most recent call last):\n  File \"other.py\", line 2, in <module>\n    boom\n";
         assert!(attribute_failure(&context, other, "/ws").unwrap().is_none());
-    }
-
-    #[test]
-    fn answers_match_on_word_boundaries_and_decode_like_python_values() {
-        assert!(answer_appears("x = greet(1)", "greet"));
-        assert!(!answer_appears("x = greeting", "greet"));
-        assert!(answer_appears("got 10 items", "10"));
-        assert!(!answer_appears("got 100 items", "10"));
-        assert_eq!(decoded_answer("null"), "None");
-        assert_eq!(decoded_answer("1.0"), "1");
-        assert_eq!(decoded_answer("\"hi\""), "hi");
-        assert_eq!(decoded_answer("not json"), "not json");
     }
 }

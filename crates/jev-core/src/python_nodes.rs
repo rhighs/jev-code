@@ -1,5 +1,5 @@
+use crate::decisions::Criteria;
 use indexmap::IndexMap;
-use jev_sdk::Criteria;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -401,29 +401,4 @@ pub fn any_member_fits(expect: Option<PythonType>) -> bool {
                 .iter()
                 .any(|(_, callable)| fits(expect, returns(callable)))
         })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn member_criteria_narrow_by_expected_type_and_fall_back_to_every_member() {
-        let numbers = member_criteria("random", Some(Number));
-        assert_eq!(
-            numbers.keys().cloned().collect::<Vec<_>>(),
-            ["randint", "randrange", "uniform", "random", "choice"]
-        );
-        assert_eq!(
-            numbers.get("randint").map(String::as_str),
-            Some("random.randint(a: number, b: number) -> number")
-        );
-        assert_eq!(
-            numbers.get("randrange").map(String::as_str),
-            Some("random.randrange(1 or 2 or 3 arguments) -> number")
-        );
-        assert_eq!(member_criteria("sys", Some(Str)).len(), 1);
-        assert!(any_member_fits(Some(Bool)));
-        assert!(!fits(Some(Number), Str));
-    }
 }

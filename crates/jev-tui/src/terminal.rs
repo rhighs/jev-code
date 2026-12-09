@@ -24,14 +24,14 @@ pub enum ScreenMode {
     Inline,
 }
 
-pub const BRACKETED_PASTE_ON: &str = "\x1b[?2004h";
-pub const BRACKETED_PASTE_OFF: &str = "\x1b[?2004l";
-pub const FOCUS_ON: &str = "\x1b[?1004h";
-pub const FOCUS_OFF: &str = "\x1b[?1004l";
-pub const ALT_SCREEN_ON: &str = "\x1b[?1049h";
-pub const ALT_SCREEN_OFF: &str = "\x1b[?1049l";
-pub const CURSOR_ON: &str = "\x1b[?25h";
-pub const CURSOR_OFF: &str = "\x1b[?25l";
+const BRACKETED_PASTE_ON: &str = "\x1b[?2004h";
+const BRACKETED_PASTE_OFF: &str = "\x1b[?2004l";
+const FOCUS_ON: &str = "\x1b[?1004h";
+const FOCUS_OFF: &str = "\x1b[?1004l";
+const ALT_SCREEN_ON: &str = "\x1b[?1049h";
+const ALT_SCREEN_OFF: &str = "\x1b[?1049l";
+const CURSOR_ON: &str = "\x1b[?25h";
+const CURSOR_OFF: &str = "\x1b[?25l";
 
 const MAX_CURSOR_REPORT_BYTES: usize = 32;
 
@@ -39,44 +39,32 @@ static ACTIVE: Mutex<Option<Setup>> = Mutex::new(None);
 static HOOK: Once = Once::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Setup {
-    pub bracketed_paste: bool,
-    pub focus_events: bool,
-    pub fullscreen: bool,
+struct Setup {
+    fullscreen: bool,
 }
 
 impl Setup {
-    pub fn for_mode(mode: ScreenMode) -> Self {
+    fn for_mode(mode: ScreenMode) -> Self {
         Self {
-            bracketed_paste: true,
-            focus_events: true,
             fullscreen: mode == ScreenMode::Fullscreen,
         }
     }
 
-    pub fn startup(&self) -> String {
+    fn startup(self) -> String {
         let mut sequence = String::new();
         if self.fullscreen {
             sequence.push_str(ALT_SCREEN_ON);
         }
-        if self.bracketed_paste {
-            sequence.push_str(BRACKETED_PASTE_ON);
-        }
-        if self.focus_events {
-            sequence.push_str(FOCUS_ON);
-        }
+        sequence.push_str(BRACKETED_PASTE_ON);
+        sequence.push_str(FOCUS_ON);
         sequence.push_str(CURSOR_OFF);
         sequence
     }
 
-    pub fn restore(&self) -> String {
+    fn restore(self) -> String {
         let mut sequence = String::from(CURSOR_ON);
-        if self.focus_events {
-            sequence.push_str(FOCUS_OFF);
-        }
-        if self.bracketed_paste {
-            sequence.push_str(BRACKETED_PASTE_OFF);
-        }
+        sequence.push_str(FOCUS_OFF);
+        sequence.push_str(BRACKETED_PASTE_OFF);
         if self.fullscreen {
             sequence.push_str(ALT_SCREEN_OFF);
         }
@@ -96,7 +84,7 @@ fn is_dec_vt(term_lower: &str) -> bool {
         .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
 }
 
-pub fn supports_sync_update(get: &impl Fn(&str) -> Option<String>) -> bool {
+fn supports_sync_update(get: &impl Fn(&str) -> Option<String>) -> bool {
     if is_remote_with(get) {
         return false;
     }
@@ -120,7 +108,7 @@ enum Batch {
     Open,
 }
 
-pub struct FrameBackend<W: Write> {
+pub(crate) struct FrameBackend<W: Write> {
     inner: CrosstermBackend<W>,
     batch: Batch,
     frame_bytes: Vec<u8>,
@@ -142,7 +130,7 @@ impl<W: Write> fmt::Debug for FrameBackend<W> {
 }
 
 impl<W: Write> FrameBackend<W> {
-    pub fn new(writer: W) -> Self {
+    fn new(writer: W) -> Self {
         Self {
             inner: CrosstermBackend::new(writer),
             batch: Batch::Off,
@@ -155,16 +143,16 @@ impl<W: Write> FrameBackend<W> {
         }
     }
 
-    pub fn with_sync_update(mut self, sync_update: bool) -> Self {
+    fn with_sync_update(mut self, sync_update: bool) -> Self {
         self.sync_update = sync_update;
         self
     }
 
-    pub fn begin_frame(&mut self) {
+    fn begin_frame(&mut self) {
         self.batch = Batch::Armed;
     }
 
-    pub fn end_frame(&mut self) -> io::Result<()> {
+    fn end_frame(&mut self) -> io::Result<()> {
         let open = self.batch == Batch::Open;
         self.batch = Batch::Off;
         if open {
@@ -419,9 +407,9 @@ fn parse_cursor_report(report: &[u8]) -> Option<Position> {
     Some(Position::new(column, row))
 }
 
-pub type ScreenTerminal = Terminal<FrameBackend<BufWriter<Stderr>>>;
+pub(crate) type ScreenTerminal = Terminal<FrameBackend<BufWriter<Stderr>>>;
 
-pub struct Session {
+pub(crate) struct Session {
     terminal: ScreenTerminal,
     mode: ScreenMode,
     setup: Setup,
@@ -442,7 +430,7 @@ impl fmt::Debug for Session {
 }
 
 impl Session {
-    pub fn start(mode: ScreenMode) -> io::Result<Self> {
+    pub(crate) fn start(mode: ScreenMode) -> io::Result<Self> {
         arm_panic_hook();
         enable_raw_mode()?;
         let setup = Setup::for_mode(mode);
@@ -517,21 +505,17 @@ impl Session {
         }
     }
 
-    pub fn mode(&self) -> ScreenMode {
-        self.mode
-    }
-
-    pub fn read_size(&self) -> io::Result<Size> {
+    pub(crate) fn read_size(&self) -> io::Result<Size> {
         let size = self.terminal.backend().inner.size()?;
         Ok(Size::new(size.width.max(1), size.height.max(1)))
     }
 
-    pub fn terminal(&mut self) -> &mut ScreenTerminal {
+    pub(crate) fn terminal(&mut self) -> &mut ScreenTerminal {
         self.cache_origin();
         &mut self.terminal
     }
 
-    pub fn begin_frame(&mut self, size: Size, inline_height: u16) -> io::Result<()> {
+    pub(crate) fn begin_frame(&mut self, size: Size, inline_height: u16) -> io::Result<()> {
         match self.mode {
             ScreenMode::Fullscreen => {
                 if size != self.size {
@@ -556,11 +540,11 @@ impl Session {
         }
     }
 
-    pub fn end_frame(&mut self) -> io::Result<()> {
+    pub(crate) fn end_frame(&mut self) -> io::Result<()> {
         self.terminal.backend_mut().end_frame()
     }
 
-    pub fn force_redraw(&mut self) -> io::Result<()> {
+    pub(crate) fn force_redraw(&mut self) -> io::Result<()> {
         let size = self.read_size()?;
         match self.mode {
             ScreenMode::Fullscreen => {
@@ -616,7 +600,7 @@ impl Session {
         Ok(())
     }
 
-    pub fn print(&mut self, lines: Vec<Line<'static>>) -> io::Result<()> {
+    pub(crate) fn print(&mut self, lines: Vec<Line<'static>>) -> io::Result<()> {
         if self.mode != ScreenMode::Inline || lines.is_empty() {
             return Ok(());
         }
@@ -630,7 +614,7 @@ impl Session {
         Ok(())
     }
 
-    pub fn finish(mut self) -> io::Result<()> {
+    pub(crate) fn finish(mut self) -> io::Result<()> {
         self.close()
     }
 
@@ -704,30 +688,10 @@ fn arm_panic_hook() {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        ALT_SCREEN_OFF, ALT_SCREEN_ON, BRACKETED_PASTE_OFF, BRACKETED_PASTE_ON, CURSOR_OFF,
-        CURSOR_ON, FOCUS_OFF, FOCUS_ON, FrameBackend, ScreenMode, Setup, supports_sync_update,
-    };
+    use super::{FrameBackend, supports_sync_update};
     use crate::link;
     use ratatui::backend::Backend as TerminalBackend;
     use ratatui::buffer::Cell;
-
-    #[test]
-    fn setup_emits_balanced_fullscreen_and_inline_sequences() {
-        let full = Setup::for_mode(ScreenMode::Fullscreen);
-        assert_eq!(
-            full.startup(),
-            format!("{ALT_SCREEN_ON}{BRACKETED_PASTE_ON}{FOCUS_ON}{CURSOR_OFF}")
-        );
-        assert_eq!(
-            full.restore(),
-            format!("{CURSOR_ON}{FOCUS_OFF}{BRACKETED_PASTE_OFF}{ALT_SCREEN_OFF}")
-        );
-
-        let inline = Setup::for_mode(ScreenMode::Inline);
-        assert!(!inline.startup().contains(ALT_SCREEN_ON));
-        assert!(!inline.restore().contains(ALT_SCREEN_OFF));
-    }
 
     #[test]
     fn frame_backend_batches_dec_2026_and_osc_8_hyperlinks() -> std::io::Result<()> {

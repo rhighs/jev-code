@@ -6,7 +6,6 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use indexmap::{IndexMap, IndexSet};
-use jev_sdk::signal::Signal;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -16,6 +15,7 @@ use crate::python_nodes::{Vocab, name, node};
 use crate::python_units::UnitRepair;
 use crate::python_worker::{PythonCall, PythonOperation};
 use crate::run_context::{PythonNode, RunContext};
+use crate::signal::Signal;
 use crate::types::{Error, Result};
 use crate::vocab::{
     identifier_candidates, number_candidates, objective_words, phrase_literals, quoted_literals,
@@ -223,17 +223,6 @@ pub async fn diagnose_candidate(
     }))
 }
 
-pub async fn check_candidate(
-    source: &str,
-    spec: &CandidateSpec,
-    signal: &Signal,
-    context: &RunContext,
-) -> Result<Option<String>> {
-    Ok(diagnose_candidate(source, spec, signal, context)
-        .await?
-        .map(|diagnosis| diagnosis.reason))
-}
-
 #[must_use]
 pub fn is_keyword(word: &str) -> bool {
     KEYWORDS.split(' ').any(|keyword| keyword == word)
@@ -270,9 +259,16 @@ pub fn vocabulary(objective: &str) -> Vocab {
 
 #[cfg(test)]
 mod tests {
-    use jev_sdk::signal::AbortController;
+    use indexmap::IndexMap;
+    use serde_json::{Value, json};
 
-    use super::*;
+    use super::{
+        CandidateSpec, INVALID_MANIFEST, diagnose_candidate, parse_manifest, unparse_python,
+        validate_python_project, validate_python_source,
+    };
+    use crate::error::Error;
+    use crate::run_context::RunContext;
+    use crate::signal::{AbortController, Signal};
 
     fn module(body: Value) -> Value {
         json!({ "_type": "Module", "body": body, "type_ignores": [] })
@@ -353,14 +349,17 @@ mod tests {
             undefined.and_then(|repair| repair.symbol).as_deref(),
             Some("y")
         );
-        let ok = check_candidate("def f(x):\n    return x\n", &spec, &never, &context)
+        let ok = diagnose_candidate("def f(x):\n    return x\n", &spec, &never, &context)
             .await
             .unwrap();
         assert_eq!(ok, None);
-        let missing = check_candidate("def f(x):\n    print(x)\n", &spec, &never, &context)
+        let missing = diagnose_candidate("def f(x):\n    print(x)\n", &spec, &never, &context)
             .await
             .unwrap();
-        assert_eq!(missing.as_deref(), Some("return"));
+        assert_eq!(
+            missing.as_ref().map(|repair| repair.reason.as_str()),
+            Some("return")
+        );
         assert_eq!(context.python_worker().unwrap().spawn_count(), 1);
     }
 
@@ -410,32 +409,5 @@ mod tests {
         ] {
             assert_eq!(parse_manifest(text).unwrap_err().to_string(), expected);
         }
-    }
-
-    #[test]
-    fn previews_replace_holes_and_pad_empty_bodies() {
-        let tree = module(json!([
-            { "_type": "Hole" },
-            { "_type": "FunctionDef", "name": "f", "body": [], "value": { "_type": "Hole" } }
-        ]));
-        let preview = preview_tree(&tree, "");
-        assert_eq!(
-            preview["body"][0],
-            node("Expr", json!({ "value": name(PENDING, false) }))
-        );
-        assert_eq!(preview["body"][1]["body"], json!([node("Pass", json!({}))]));
-        assert_eq!(preview["body"][1]["value"], name(PENDING, false));
-        assert_eq!(preview_tree(&module(json!([])), "")["body"], json!([]));
-    }
-
-    #[test]
-    fn vocabulary_collects_identifiers_file_names_and_bounded_purposes() {
-        let vocab = vocabulary("Read notes.txt and print the count of lines");
-        assert!(vocab.identifiers.contains(&"notes".to_owned()));
-        assert!(!vocab.identifiers.contains(&"and".to_owned()));
-        assert!(vocab.strings.contains(&"notes.txt".to_owned()));
-        assert!(vocab.purposes.contains(&"print the count of".to_owned()));
-        assert!(vocab.purposes.len() <= MAX_PURPOSES);
-        assert!(vocabulary("").purposes.is_empty());
     }
 }

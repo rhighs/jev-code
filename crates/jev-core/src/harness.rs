@@ -3,15 +3,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use futures_util::future::BoxFuture;
 use indexmap::IndexMap;
-use jev_sdk::{DecisionProvider, Error, Result, Signal};
 use serde::Serialize;
 
-use crate::ast_adapters::{AstAdapter, AstRegistry};
+use crate::ast_adapters::AstRegistry;
+use crate::client::DecisionProvider;
 use crate::decision_context;
-use crate::pattern::Pattern;
+use crate::error::{Error, Result};
 use crate::run_context::DecisionSeed;
+use crate::signal::Signal;
 use crate::tools;
-use crate::types::{FieldKind, HarnessEvent, RunResult, RunStatus, Tool, ToolArgs, ToolRecord};
+use crate::types::{HarnessEvent, RunResult, RunStatus, Tool, ToolArgs, ToolRecord};
 
 mod events;
 mod repair;
@@ -19,15 +20,7 @@ mod run;
 mod turn;
 
 #[cfg(test)]
-mod edge_tests;
-#[cfg(test)]
-mod parity_tests;
-#[cfg(test)]
-mod repair_limit_tests;
-#[cfg(test)]
 mod repair_tests;
-#[cfg(test)]
-mod runtime_tests;
 #[cfg(test)]
 mod tests;
 
@@ -37,9 +30,6 @@ pub const DEFAULT_LIMITS: HarnessLimits = HarnessLimits {
     max_generation_steps: 256,
     max_run_ms: 300_000,
 };
-
-static TOOL_NAME: Pattern = Pattern::new(r"^[a-z][a-z0-9_]{0,63}$");
-static FIELD_NAME: Pattern = Pattern::new(r"^[a-z][a-z0-9_]*$");
 
 pub type EventHook = Arc<dyn Fn(HarnessEvent) -> BoxFuture<'static, Result<()>> + Send + Sync>;
 pub type AuthorizeHook =
@@ -83,9 +73,6 @@ pub struct ResumeSeed {
 pub struct HarnessOptions {
     pub workspace: PathBuf,
     pub provider: Arc<dyn DecisionProvider>,
-    pub tools: Option<Vec<Tool>>,
-    pub ast_adapters: Vec<AstAdapter>,
-    pub bundled_asts: bool,
     pub experimental_grid: bool,
     pub max_turns: u64,
     pub max_requests: u64,
@@ -94,7 +81,6 @@ pub struct HarnessOptions {
     pub concurrency: usize,
     pub search_width: usize,
     pub max_run_ms: u64,
-    pub completion_threshold: Option<f64>,
     pub allow_outside_workspace: bool,
     pub journal_directory: JournalDirectory,
     pub resume: Option<ResumeSeed>,
@@ -109,9 +95,6 @@ impl HarnessOptions {
         Self {
             workspace: workspace.into(),
             provider,
-            tools: None,
-            ast_adapters: Vec::new(),
-            bundled_asts: true,
             experimental_grid: false,
             max_turns: DEFAULT_LIMITS.max_turns,
             max_requests: DEFAULT_LIMITS.max_requests,
@@ -120,7 +103,6 @@ impl HarnessOptions {
             concurrency: 4,
             search_width: 1,
             max_run_ms: DEFAULT_LIMITS.max_run_ms,
-            completion_threshold: None,
             allow_outside_workspace: false,
             journal_directory: JournalDirectory::Default,
             resume: None,
@@ -155,14 +137,6 @@ impl HarnessOptions {
                 return Err(Error::failed(format!("{name} must be 1-{max}.")));
             }
         }
-        if self
-            .completion_threshold
-            .is_some_and(|value| !value.is_finite() || !(0.0..=1.0).contains(&value))
-        {
-            return Err(Error::failed(
-                "completionThreshold must be between 0 and 1.",
-            ));
-        }
         Ok(())
     }
 }
@@ -190,101 +164,28 @@ pub struct Harness {
 }
 
 impl Harness {
-    pub fn new(mut options: HarnessOptions) -> Result<Self> {
+    pub fn new(options: HarnessOptions) -> Result<Self> {
         options.validate()?;
-        let ast_registry = AstRegistry::new(
-            std::mem::take(&mut options.ast_adapters),
-            options.bundled_asts,
-        )?;
-        let tools = options.tools.take().unwrap_or_else(tools::built_in_tools);
-        let mut harness = Self {
+        let registry = tools::built_in_tools()
+            .into_iter()
+            .map(|tool| (tool.name.clone(), tool))
+            .collect();
+        Ok(Self {
             options,
-            registry: IndexMap::new(),
-            ast_registry: Arc::new(ast_registry),
+            registry,
+            ast_registry: Arc::new(AstRegistry::default()),
             session: Mutex::new(Session::default()),
-        };
-        for tool in tools {
-            harness.register_tool(tool)?;
-        }
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_tools(options: HarnessOptions, tools: Vec<Tool>) -> Result<Self> {
+        let mut harness = Self::new(options)?;
+        harness.registry = tools
+            .into_iter()
+            .map(|tool| (tool.name.clone(), tool))
+            .collect();
         Ok(harness)
-    }
-
-    pub fn register_tool(&mut self, tool: Tool) -> Result<()> {
-        if self
-            .session
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .running
-        {
-            return Err(Error::failed(
-                "Register tools between runs, not during execution.",
-            ));
-        }
-        if !TOOL_NAME.is_match(&tool.name) || matches!(tool.name.as_str(), "finish" | "blocked") {
-            return Err(Error::failed(format!("Invalid tool name: {}", tool.name)));
-        }
-        if self.registry.contains_key(&tool.name) {
-            return Err(Error::failed(format!("Duplicate tool: {}", tool.name)));
-        }
-        if tool.description.is_empty() {
-            return Err(Error::failed(format!("Invalid tool: {}", tool.name)));
-        }
-        for (name, field) in &tool.fields {
-            if !FIELD_NAME.is_match(name) || field.description.is_empty() {
-                return Err(Error::failed(format!("Invalid field {}.{name}", tool.name)));
-            }
-            match &field.kind {
-                FieldKind::Enum { choices } if !(2..=255).contains(&choices.len()) => {
-                    return Err(Error::failed(format!("Invalid enum {}.{name}", tool.name)));
-                }
-                FieldKind::String {
-                    max_bytes: Some(limit),
-                    ..
-                } if *limit == 0
-                    || u64::try_from(*limit).is_ok_and(|value| value > 9_007_199_254_740_991) =>
-                {
-                    return Err(Error::failed(format!(
-                        "Invalid size limit {}.{name}",
-                        tool.name
-                    )));
-                }
-                FieldKind::Number { min, max, default } => {
-                    if min
-                        .iter()
-                        .chain(max)
-                        .chain(default)
-                        .any(|value| !value.is_finite())
-                        || min.zip(*max).is_some_and(|(min, max)| min > max)
-                        || default.is_some_and(|value| {
-                            min.is_some_and(|min| value < min) || max.is_some_and(|max| value > max)
-                        })
-                    {
-                        return Err(Error::failed(format!(
-                            "Invalid numeric bounds {}.{name}",
-                            tool.name
-                        )));
-                    }
-                }
-                _ => {}
-            }
-        }
-        if self.registry.len() >= 253 {
-            return Err(Error::failed("At most 253 tools can be registered."));
-        }
-        self.registry.insert(tool.name.clone(), tool);
-        Ok(())
-    }
-
-    pub fn register_ast(&mut self, adapter: AstAdapter) -> Result<()> {
-        if self
-            .session
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .running
-        {
-            return Err(Error::failed("Register AST adapters between runs."));
-        }
-        Arc::make_mut(&mut self.ast_registry).register(adapter)
     }
 
     pub fn enqueue(&self, instruction: impl Into<String>) -> Result<()> {

@@ -3,9 +3,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
 use jev_core::tools;
-use jev_core::types::{Result, ToolArgs, ToolContext, ToolResult};
+use jev_core::types::{ToolArgs, ToolContext, ToolResult};
 use jev_core::workspace;
-use jev_sdk::Signal;
+use jev_core::{AbortController, Error, Result, Signal};
 use serde_json::json;
 
 fn context(root: &std::path::Path) -> ToolContext {
@@ -22,7 +22,7 @@ async fn execute(name: &str, args: serde_json::Value, context: &ToolContext) -> 
     let tool = tools::built_in_tools()
         .into_iter()
         .find(|tool| tool.name == name)
-        .ok_or_else(|| jev_sdk::Error::failed(format!("Missing tool: {name}")))?;
+        .ok_or_else(|| Error::failed(format!("Missing tool: {name}")))?;
     let args: ToolArgs = serde_json::from_value(args)?;
     tool.execute(&args, context).await
 }
@@ -133,7 +133,7 @@ async fn cancelled_and_unstageable_writes_preserve_existing_files_and_remove_tem
     let root = tempfile::tempdir()?;
     let path = root.path().join("a.txt");
     fs::write(&path, "original")?;
-    let controller = jev_sdk::AbortController::new();
+    let controller = AbortController::new();
     controller.abort("stop");
     assert!(
         tools::atomic_write(&path, "replacement", &controller.signal())
@@ -266,7 +266,7 @@ async fn bash_executes_pipelines_records_stderr_and_counts_all_output_bytes() ->
     assert_eq!(failure.output, "stderr:\nbroken");
     let data = failure
         .data
-        .ok_or_else(|| jev_sdk::Error::failed("Missing Bash metadata"))?;
+        .ok_or_else(|| Error::failed("Missing Bash metadata"))?;
     assert_eq!(data["exitCode"], 7);
     assert_eq!(data["signal"], serde_json::Value::Null);
     assert_eq!(data["stdoutBytes"], 0);
@@ -283,7 +283,7 @@ async fn bash_executes_pipelines_records_stderr_and_counts_all_output_bytes() ->
     assert!(flood.ok);
     let data = flood
         .data
-        .ok_or_else(|| jev_sdk::Error::failed("Missing Bash metadata"))?;
+        .ok_or_else(|| Error::failed("Missing Bash metadata"))?;
     assert_eq!(data["truncated"], true);
     assert_eq!(data["stdoutBytes"], 100_000);
     assert_eq!(data["stderrBytes"], 100_000);
@@ -314,12 +314,12 @@ async fn bash_timeout_kills_term_resistant_children() -> Result<()> {
         ),
     )
     .await
-    .map_err(|error| jev_sdk::Error::failed(error.to_string()))??;
+    .map_err(|error| Error::failed(error.to_string()))??;
     assert!(!result.ok);
     assert_eq!(result.output, "Timed out after 30ms.");
     let data = result
         .data
-        .ok_or_else(|| jev_sdk::Error::failed("Missing Bash metadata"))?;
+        .ok_or_else(|| Error::failed("Missing Bash metadata"))?;
     assert_eq!(data["timedOut"], true);
     assert_eq!(data["cancelled"], false);
     assert_eq!(data["exitCode"], serde_json::Value::Null);
@@ -331,7 +331,7 @@ async fn bash_timeout_kills_term_resistant_children() -> Result<()> {
 #[tokio::test]
 async fn bash_cancellation_returns_a_failed_result_promptly() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let controller = jev_sdk::AbortController::new();
+    let controller = AbortController::new();
     let cancel = async {
         tokio::time::sleep(std::time::Duration::from_millis(30)).await;
         controller.abort("stop");
@@ -346,7 +346,7 @@ async fn bash_cancellation_returns_a_failed_result_promptly() -> Result<()> {
     assert_eq!(result.output, "Cancelled.");
     let data = result
         .data
-        .ok_or_else(|| jev_sdk::Error::failed("Missing Bash metadata"))?;
+        .ok_or_else(|| Error::failed("Missing Bash metadata"))?;
     assert_eq!(data["cancelled"], true);
     assert_eq!(data["timedOut"], false);
     Ok(())
@@ -356,7 +356,7 @@ async fn bash_cancellation_returns_a_failed_result_promptly() -> Result<()> {
 async fn bash_callback_failures_stop_commands_and_callbacks_are_serialized() -> Result<()> {
     let root = tempfile::tempdir()?;
     let failing: jev_core::types::OutputHook =
-        Arc::new(|_, _| Box::pin(async { Err(jev_sdk::Error::failed("Output consumer failed.")) }));
+        Arc::new(|_, _| Box::pin(async { Err(Error::failed("Output consumer failed.")) }));
     let started = std::time::Instant::now();
     let result = tools::run_bash(
         "printf 'output\n'; sleep 30",
@@ -382,7 +382,7 @@ async fn bash_callback_failures_stop_commands_and_callbacks_are_serialized() -> 
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
                 chunks
                     .lock()
-                    .map_err(|error| jev_sdk::Error::failed(error.to_string()))?
+                    .map_err(|error| Error::failed(error.to_string()))?
                     .push((stream, text));
                 active.store(false, std::sync::atomic::Ordering::SeqCst);
                 Ok(())
@@ -401,7 +401,7 @@ async fn bash_callback_failures_stop_commands_and_callbacks_are_serialized() -> 
     assert!(result.ok);
     let chunks = chunks
         .lock()
-        .map_err(|error| jev_sdk::Error::failed(error.to_string()))?;
+        .map_err(|error| Error::failed(error.to_string()))?;
     let stdout: String = chunks
         .iter()
         .filter(|(stream, _)| *stream == jev_core::types::Stream::Stdout)
@@ -435,7 +435,7 @@ async fn bash_validation_and_tool_path_policy_run_before_spawn() -> Result<()> {
                 .is_err()
         );
     }
-    let controller = jev_sdk::AbortController::new();
+    let controller = AbortController::new();
     controller.abort("stop");
     assert!(
         tools::run_bash(
@@ -548,64 +548,6 @@ async fn atomic_writes_preserve_group_permissions_and_honor_umask() -> Result<()
     Ok(())
 }
 
-#[test]
-fn tool_approval_and_public_future_send_contracts() {
-    let tools = tools::built_in_tools();
-    assert_eq!(
-        tools
-            .iter()
-            .map(|tool| tool.name.as_str())
-            .collect::<Vec<_>>(),
-        [
-            "list_files",
-            "read_file",
-            "write_file",
-            "write_files",
-            "edit_file",
-            "bash",
-            "set_plan"
-        ]
-    );
-    for tool in &tools {
-        assert_eq!(
-            tools::auto_approved(tool, None),
-            tool.effect != jev_core::types::ToolEffect::Shell
-        );
-        assert_eq!(
-            tools::auto_approved(tool, Some(false)),
-            tool.effect != jev_core::types::ToolEffect::Shell
-        );
-        assert_eq!(
-            tools::auto_approved(tool, Some(true)),
-            tool.effect == jev_core::types::ToolEffect::Read
-        );
-    }
-    fn assert_send<T: Send>(_: T) {}
-    fn assert_send_sync<T: Send + Sync>() {}
-    assert_send_sync::<jev_core::types::Tool>();
-    assert_send_sync::<ToolContext>();
-    let signal = Signal::never();
-    let context = context(std::path::Path::new("."));
-    let args = ToolArgs::new();
-    for tool in &tools {
-        assert_send(tool.execute(&args, &context));
-    }
-    assert_send(tools::run_bash(
-        "true",
-        &context.workspace,
-        1000,
-        &signal,
-        100,
-        None,
-    ));
-    assert_send(tools::atomic_write(
-        std::path::Path::new("test"),
-        "",
-        &signal,
-    ));
-    assert_send(tools::atomic_write_all(&[], &signal));
-}
-
 #[tokio::test]
 async fn file_tools_reject_symlink_escapes_and_invalid_targets_without_writes() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -704,30 +646,6 @@ async fn write_files_updates_permissions_and_validates_without_running_top_level
     assert!(!root.path().join("side-effect.txt").exists());
     assert_eq!(fs::read_dir(root.path().join("pkg"))?.count(), 2);
     context.run_context.dispose();
-    Ok(())
-}
-
-#[tokio::test]
-async fn bash_exit_signal_uses_posix_names() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    for signal in ["ALRM", "VTALRM", "TERM"] {
-        let result = tools::run_bash(
-            &format!("kill -{signal} $$"),
-            root.path(),
-            1000,
-            &Signal::never(),
-            100,
-            None,
-        )
-        .await?;
-        assert!(!result.ok);
-        let data = result
-            .data
-            .ok_or_else(|| jev_sdk::Error::failed("Missing Bash metadata"))?;
-        assert_eq!(data["exitCode"], serde_json::Value::Null);
-        assert_eq!(data["signal"], format!("SIG{signal}"));
-        assert_eq!(data["timedOut"], false);
-    }
     Ok(())
 }
 

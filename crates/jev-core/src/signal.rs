@@ -3,17 +3,32 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use futures_util::future::{BoxFuture, FutureExt, select_all};
-use tokio_util::sync::CancellationToken;
+use tokio::sync::watch;
 
 struct Node {
-    token: CancellationToken,
+    tx: watch::Sender<bool>,
+    rx: watch::Receiver<bool>,
     reason: OnceLock<String>,
     deadline: Option<(Instant, u64)>,
 }
 
 impl Node {
+    fn new(deadline: Option<(Instant, u64)>) -> Self {
+        let (tx, rx) = watch::channel(false);
+        Self {
+            tx,
+            rx,
+            reason: OnceLock::new(),
+            deadline,
+        }
+    }
+
+    fn cancelled(&self) -> bool {
+        *self.rx.borrow()
+    }
+
     fn fired(&self) -> bool {
-        self.token.is_cancelled() || self.deadline.is_some_and(|(at, _)| Instant::now() >= at)
+        self.cancelled() || self.deadline.is_some_and(|(at, _)| Instant::now() >= at)
     }
 }
 
@@ -53,11 +68,7 @@ impl AbortController {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            node: Arc::new(Node {
-                token: CancellationToken::new(),
-                reason: OnceLock::new(),
-                deadline: None,
-            }),
+            node: Arc::new(Node::new(None)),
         }
     }
 
@@ -70,7 +81,7 @@ impl AbortController {
 
     pub fn abort(&self, reason: impl Into<String>) {
         let _ = self.node.reason.set(reason.into());
-        self.node.token.cancel();
+        let _ = self.node.tx.send(true);
     }
 
     #[must_use]
@@ -88,11 +99,10 @@ impl Signal {
     #[must_use]
     pub fn timeout(ms: u64) -> Self {
         Self {
-            nodes: Arc::from([Arc::new(Node {
-                token: CancellationToken::new(),
-                reason: OnceLock::new(),
-                deadline: Some((Instant::now() + Duration::from_millis(ms), ms)),
-            })]),
+            nodes: Arc::from([Arc::new(Node::new(Some((
+                Instant::now() + Duration::from_millis(ms),
+                ms,
+            ))))]),
         }
     }
 
@@ -120,7 +130,7 @@ impl Signal {
     pub fn deadline_exceeded(&self) -> Option<u64> {
         self.nodes.iter().find_map(|node| {
             node.deadline
-                .filter(|(at, _)| Instant::now() >= *at && !node.token.is_cancelled())
+                .filter(|(at, _)| Instant::now() >= *at && !node.cancelled())
                 .map(|(_, ms)| ms)
         })
     }
@@ -136,9 +146,18 @@ impl Signal {
     }
 
     pub async fn cancelled(&self) {
+        if self.aborted() {
+            return;
+        }
         let mut waits: Vec<BoxFuture<'_, ()>> = Vec::new();
         for node in self.nodes.iter() {
-            waits.push(node.token.cancelled().boxed());
+            let mut rx = node.rx.clone();
+            waits.push(
+                async move {
+                    let _ = rx.wait_for(|aborted| *aborted).await;
+                }
+                .boxed(),
+            );
             if let Some((at, _)) = node.deadline {
                 waits.push(tokio::time::sleep_until(at.into()).boxed());
             }
@@ -152,7 +171,7 @@ impl Signal {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{AbortController, Signal};
 
     #[tokio::test]
     async fn any_fires_when_one_parent_aborts_and_keeps_its_reason() {

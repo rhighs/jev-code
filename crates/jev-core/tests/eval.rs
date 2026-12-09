@@ -6,9 +6,9 @@ use std::time::{Duration, Instant};
 
 use jev_core::eval::{self, CheckResult, Checker, EvalRecord, RunEvalOptions, RunPythonOptions};
 use jev_core::replay;
+use jev_core::testing::{ScriptedProvider, choice_answer, noul_answer, response};
 use jev_core::types::{EventBody, RunStatus};
-use jev_sdk::testing::{ScriptedProvider, choice_answer, noul_answer, response};
-use jev_sdk::{ApiError, Error, Result};
+use jev_core::{ApiError, Error, Result};
 use serde_json::{Value, json};
 
 const GAME: &str = "import random\ntarget = random.randint(1, 100)\nwhile True:\n    guess = int(input('Guess: '))\n    if guess < target:\n        print('Too low')\n    elif guess > target:\n        print('Too high')\n    else:\n        print('Correct')\n        break\n";
@@ -17,8 +17,6 @@ async fn builtin(name: &str, workspace: &Path) -> Result<CheckResult> {
     let task = eval::load_task(&eval::default_tasks_dir().join(name), None).await?;
     (task.check)(workspace.to_path_buf()).await
 }
-
-fn assert_send<T: Send>(_: &T) {}
 
 #[tokio::test]
 async fn guessing_game_passes_correct_program_and_rejects_invalid_runs() -> Result<()> {
@@ -144,7 +142,7 @@ async fn multi_file_requires_local_import_and_runnable_greeting_entry() -> Resul
 async fn python_helper_handles_stdin_stderr_eof_lines_and_broken_pipes() -> Result<()> {
     let workspace = tempfile::tempdir()?;
     let mut options = RunPythonOptions::new(5000);
-    options.stdin = Some("hello\n".to_owned());
+    options.on_start = Some(Box::new(|| Ok(Some("hello\n".to_owned()))));
     let result = eval::run_python(
         workspace.path(),
         &[
@@ -168,15 +166,11 @@ async fn python_helper_handles_stdin_stderr_eof_lines_and_broken_pipes() -> Resu
             .push(line.to_owned());
         Ok(None)
     }));
-    assert_send(&options);
     let args = [
         "-c",
         "import sys; sys.stdout.buffer.write('one\\r\\ntwo é'.encode())",
     ];
-    let run = eval::run_python(workspace.path(), &args, options);
-    assert_send(&run);
-    let result = run.await?;
-    assert_send(&result);
+    let result = eval::run_python(workspace.path(), &args, options).await?;
     assert_eq!(result.code, Some(0));
     assert_eq!(
         *lines
@@ -297,7 +291,6 @@ async fn loader_validates_required_text_and_safe_positive_integer_limits() -> Re
     }
     tokio::fs::write(&path, r#"{"prompt":"x","stage":"test","limits":{"maxTurns":1.0,"maxRequests":2,"maxGenerationSteps":3,"maxRunMs":4}}"#).await?;
     let task = eval::load_task(root.path(), Some(pass_checker())).await?;
-    assert_send(&task);
     assert_eq!(task.limits.max_turns, Some(1));
     assert_eq!(task.limits.max_requests, Some(2));
     assert_eq!(task.limits.max_generation_steps, Some(3));
@@ -439,29 +432,12 @@ async fn runner_persists_all_record_fields_and_journal_and_cleans_private_worksp
     );
     opts.tasks_dir = tasks.path().to_path_buf();
     opts.checker = Some(hi_checker());
-    let workspaces = Arc::new(Mutex::new(Vec::new()));
-    let observed = Arc::clone(&workspaces);
-    opts.on_event = Some(Arc::new(move |event| {
-        let result = if let EventBody::Start(start) = event.body {
-            observed
-                .lock()
-                .map_err(|error| Error::failed(error.to_string()))
-                .map(|mut paths| paths.push(PathBuf::from(start.workspace)))
-        } else {
-            Ok(())
-        };
-        Box::pin(async move { result })
-    }));
     let callbacks = Arc::new(AtomicUsize::new(0));
     let observed = Arc::clone(&callbacks);
     opts.on_record = Some(Arc::new(move |_| {
         observed.fetch_add(1, Ordering::SeqCst);
     }));
-    assert_send(&opts);
-    let run = eval::run_eval(opts);
-    assert_send(&run);
-    let records = run.await?;
-    assert_send(&records);
+    let records = eval::run_eval(opts).await?;
     assert_eq!(records.len(), 1);
     let record = &records[0];
     assert_eq!(record.task, "trivial");
@@ -526,16 +502,12 @@ async fn runner_persists_all_record_fields_and_journal_and_cleans_private_worksp
         .await?
         .ok_or_else(|| Error::failed("eval journal missing"))?;
     let events = replay::read_journal(&journal).await?;
-    assert!(matches!(events.first().unwrap().body, EventBody::Start(_)));
+    let Some(EventBody::Start(start)) = events.first().map(|event| &event.body) else {
+        panic!("expected start event");
+    };
+    assert!(!Path::new(&start.workspace).exists());
     assert!(matches!(events.last().unwrap().body, EventBody::End(_)));
     assert_eq!(callbacks.load(Ordering::SeqCst), 1);
-    assert!(
-        workspaces
-            .lock()
-            .map_err(|error| Error::failed(error.to_string()))?
-            .iter()
-            .all(|path| !path.exists())
-    );
     Ok(())
 }
 

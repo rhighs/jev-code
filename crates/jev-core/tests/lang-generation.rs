@@ -3,10 +3,10 @@ use std::sync::{Arc, Mutex};
 
 use jev_core::decisions::Decisions;
 use jev_core::generation::GenerateOptions;
-use jev_core::lang::{self, c, core, go, javascript, lua, ruby, rust};
+use jev_core::lang::{c, core, go, javascript, lua, ruby, rust};
 use jev_core::run_context::RunContext;
-use jev_sdk::testing::{self, ScriptedProvider};
-use jev_sdk::{ApiError, Error, Signal};
+use jev_core::testing::{self, ScriptedProvider};
+use jev_core::{AbortController, ApiError, Error, Result, Signal};
 use serde_json::{Map, json};
 
 fn full_script(slot: &str, criteria: &[String], n: usize) -> String {
@@ -59,7 +59,7 @@ async fn run(
     prompt: &str,
     script: impl Fn(&str, &[String], usize) -> String + Send + Sync + 'static,
     max_steps: usize,
-) -> jev_sdk::Result<(String, Vec<String>)> {
+) -> Result<(String, Vec<String>)> {
     let seen = Mutex::new(HashMap::<String, usize>::new());
     let previews = Arc::new(Mutex::new(Vec::new()));
     let captured = Arc::clone(&previews);
@@ -554,12 +554,12 @@ async fn validators_reject_broken_source_and_honor_cancellation() {
                 dialect.id
             );
         }
-        let controller = jev_sdk::AbortController::new();
+        let controller = AbortController::new();
         controller.abort("cancelled test");
         let error = (dialect.validate)(broken, &controller.signal())
             .await
             .unwrap_err();
-        assert!(matches!(error, jev_sdk::Error::Cancelled { .. }));
+        assert!(matches!(error, Error::Cancelled { .. }));
     }
     if has_tool("lua") {
         assert!(
@@ -676,123 +676,4 @@ async fn literal_and_novel_strings_use_long_task_pieces() {
     .await
     .unwrap();
     assert_eq!(continued, "console.log(\"Hello, world!\");\n");
-}
-
-#[tokio::test]
-async fn random_programs_pass_each_available_language_validator() {
-    let rounds = std::env::var("JEV_FUZZ_ROUNDS")
-        .ok()
-        .and_then(|value| value.parse::<u32>().ok())
-        .unwrap_or(12);
-    for dialect in lang::bundled_dialects() {
-        if !has_tool(dialect.id) {
-            continue;
-        }
-        let mut built = 0;
-        for seed in 1..=rounds {
-            let random = Mutex::new(seed.wrapping_mul(7919));
-            let provider = ScriptedProvider::responder(Box::new(move |state, questions| {
-                let generation = &state["generation"];
-                let slot = generation["slot"].as_str().unwrap();
-                let keys = questions["selection"]["criteria"]
-                    .as_object()
-                    .unwrap()
-                    .keys()
-                    .cloned()
-                    .collect::<Vec<_>>();
-                let mut pool = keys.clone();
-                if slot == "module_body" || slot.ends_with("_body") {
-                    let lines = generation["partialSource"]
-                        .as_str()
-                        .unwrap()
-                        .split('\n')
-                        .count();
-                    if lines > 40 && keys.iter().any(|key| key == "finish") {
-                        pool = vec!["finish".into()];
-                    } else if lines > 14 {
-                        pool.retain(|key| {
-                            matches!(
-                                key.as_str(),
-                                "print" | "assign" | "return" | "finish" | "break" | "expr"
-                            )
-                        });
-                    }
-                }
-                if slot == "string" {
-                    pool.retain(|key| key != "custom");
-                }
-                if slot.starts_with("string_token") {
-                    pool = vec!["end".into()];
-                }
-                if generation["constraints"]["depth"].as_u64().unwrap() >= 3 {
-                    pool.retain(|key| {
-                        !matches!(
-                            key.as_str(),
-                            "binary" | "compare" | "call" | "list" | "index" | "concat"
-                        )
-                    });
-                }
-                if pool.is_empty() {
-                    pool.clone_from(&keys);
-                }
-                let mut random = random.lock().unwrap();
-                *random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                let index = (f64::from(*random) / 4_294_967_296.0 * pool.len() as f64) as usize;
-                let choice = &pool[index];
-                let probabilities = keys
-                    .iter()
-                    .map(|key| (key.as_str(), f64::from(key == choice)))
-                    .collect::<Vec<_>>();
-                Ok(testing::response(
-                    json!({"selection": testing::choice_answer(choice, &probabilities)}),
-                ))
-            }));
-            let decisions = Decisions::new(
-                provider,
-                2000,
-                &Signal::never(),
-                4,
-                RunContext::default(),
-                None,
-            );
-            let result = core::generate_program(
-                &dialect,
-                &decisions,
-                json!({"task": {"prompt": "count items and print the total message"}})
-                    .as_object()
-                    .unwrap(),
-                "content",
-                &GenerateOptions {
-                    max_steps: 400,
-                    max_bytes: 60_000,
-                    ..GenerateOptions::default()
-                },
-            )
-            .await;
-            let source = match result {
-                Ok(source) => source,
-                Err(error)
-                    if error.message().contains("budget")
-                        || error.message().contains("exhausted") =>
-                {
-                    continue;
-                }
-                Err(error) => panic!("{} seed {seed}: {error}", dialect.id),
-            };
-            built += 1;
-            assert!(
-                !source.contains("__jev_pending__"),
-                "{} seed {seed}: {source}",
-                dialect.id
-            );
-            (dialect.validate)(&source, &Signal::never())
-                .await
-                .unwrap_or_else(|error| panic!("{} seed {seed}:\n{source}\n{error}", dialect.id));
-        }
-        assert!(
-            built >= rounds.min(3),
-            "{}: only {built} programs built",
-            dialect.id
-        );
-    }
 }

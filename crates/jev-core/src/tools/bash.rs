@@ -5,7 +5,6 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use jev_sdk::Signal;
 use rustix::process::{self, Pid, Signal as ProcessSignal};
 use serde_json::json;
 use tokio::io::AsyncReadExt;
@@ -13,6 +12,7 @@ use tokio::process::Command;
 use tokio::time::Instant;
 
 use crate::env;
+use crate::signal::Signal;
 use crate::types::{Error, OutputHook, Result, Stream, ToolResult};
 
 use super::check_signal;
@@ -283,7 +283,10 @@ pub async fn run_bash(
 mod tests {
     use std::cell::Cell;
 
-    use super::*;
+    use rustix::process::{Pid, Signal as ProcessSignal};
+
+    use super::{Captured, ProcessGroup};
+    use crate::error::{Error, Result};
 
     #[test]
     fn permission_errors_try_the_child_and_missing_groups_are_harmless() -> Result<()> {

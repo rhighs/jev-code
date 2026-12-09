@@ -7,7 +7,7 @@ pub const HELP: &str = include_str!("help.txt");
 
 pub const VERSION: &str = concat!("jev-code ", env!("CARGO_PKG_VERSION"));
 
-#[derive(Debug, Default, Parser)]
+#[derive(Debug, Parser)]
 #[command(disable_help_flag = true, disable_version_flag = true)]
 pub struct Args {
     #[arg(long, short = 'h')]

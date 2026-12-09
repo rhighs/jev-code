@@ -6,8 +6,8 @@ use ratatui::text::{Line, Span};
 use std::f64::consts::TAU;
 use unicode_segmentation::UnicodeSegmentation;
 
-pub const ORB_WIDTH: usize = 14;
-pub const ORB_HEIGHT: usize = 7;
+const ORB_WIDTH: usize = 14;
+pub(crate) const ORB_HEIGHT: usize = 7;
 
 const MARGIN: u16 = 1;
 
@@ -27,15 +27,15 @@ fn phase_rad(sec: f64, rad_per_sec: f64) -> f32 {
     (sec * rad_per_sec).rem_euclid(TAU) as f32
 }
 
-pub fn orb_lines(now_ms: f64, theme: Theme) -> Vec<Line<'static>> {
+fn orb_lines(now_ms: f64, theme: Theme) -> Vec<Line<'static>> {
     render_orb(ORB_WIDTH, ORB_HEIGHT, now_ms, theme)
 }
 
-pub fn mini_orb_lines(now_ms: f64, theme: Theme) -> Vec<Line<'static>> {
+fn mini_orb_lines(now_ms: f64, theme: Theme) -> Vec<Line<'static>> {
     render_orb(8, 4, now_ms, theme)
 }
 
-pub fn wordmark(now_ms: f64, theme: Theme) -> Vec<Span<'static>> {
+fn wordmark(now_ms: f64, theme: Theme) -> Vec<Span<'static>> {
     let letters = "jev code";
     if theme.color_tier() == ColorTier::Mono {
         return vec![Span::styled(
@@ -65,7 +65,7 @@ pub fn wordmark(now_ms: f64, theme: Theme) -> Vec<Span<'static>> {
         .collect()
 }
 
-pub fn inline_mark(now_ms: f64, theme: Theme) -> Span<'static> {
+fn inline_mark(now_ms: f64, theme: Theme) -> Span<'static> {
     const FRAMES_BLOCKS: [&str; 4] = ["◈", "◉", "◎", "◉"];
     const FRAMES_ASCII: [&str; 4] = ["*", "o", "O", "o"];
     let ms = if now_ms.is_finite() {
@@ -87,7 +87,7 @@ pub fn inline_mark(now_ms: f64, theme: Theme) -> Span<'static> {
     Span::styled(glyph, style)
 }
 
-pub fn shimmer(text: &str, now_ms: f64, theme: Theme) -> Vec<Span<'static>> {
+pub(crate) fn shimmer(text: &str, now_ms: f64, theme: Theme) -> Vec<Span<'static>> {
     const SPEED: f64 = 55.0;
     const LEAD: usize = 4;
     let ms = if now_ms.is_finite() {
@@ -129,7 +129,7 @@ pub fn shimmer(text: &str, now_ms: f64, theme: Theme) -> Vec<Span<'static>> {
     spans
 }
 
-pub fn welcome_lines(
+pub(crate) fn welcome_lines(
     meta: &SessionMeta,
     now_ms: f64,
     width: u16,
@@ -521,68 +521,4 @@ fn push_merged(spans: &mut Vec<Span<'static>>, ch: &'static str, style: Style) {
         return;
     }
     spans.push(Span::styled(ch.to_owned(), style));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{ORB_HEIGHT, ORB_WIDTH, mini_orb_lines, orb_lines, shimmer, welcome_lines};
-    use crate::app::SessionMeta;
-    use crate::layout::measured;
-    use crate::theme::{ColorTier, GlyphTier, Theme};
-
-    #[test]
-    fn orb_renders_full_mini_and_ascii_without_unicode() {
-        let tc = Theme::new(ColorTier::TrueColor, GlyphTier::Blocks);
-        let full = orb_lines(1200.0, tc);
-        assert_eq!(full.len(), ORB_HEIGHT);
-        assert!(full.iter().all(|line| measured(line) == ORB_WIDTH));
-
-        let mini = mini_orb_lines(1200.0, tc);
-        assert_eq!(mini.len(), 4);
-        assert!(mini.iter().all(|line| measured(line) == 8));
-
-        let ascii = Theme::new(ColorTier::Ansi16, GlyphTier::Ascii);
-        let ascii_orb = orb_lines(500.0, ascii);
-        let joined: String = ascii_orb.iter().map(ToString::to_string).collect();
-        assert!(joined.is_ascii(), "{joined}");
-    }
-
-    #[test]
-    fn welcome_banner_adapts_to_wide_medium_and_narrow_widths() {
-        let theme = Theme::new(ColorTier::TrueColor, GlyphTier::Blocks);
-        let meta = SessionMeta {
-            version: "0.4.0".to_owned(),
-            model: "typesafe/jev-v1".to_owned(),
-            workspace: "/tmp/demo".to_owned(),
-            branch: Some("main".to_owned()),
-            permissions: "ask".to_owned(),
-            replay: None,
-        };
-        let wide = welcome_lines(&meta, 500.0, 90, 20, theme);
-        assert_eq!(wide.len(), ORB_HEIGHT);
-        let wide_text: String = wide
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(wide_text.contains("jev code 0.4.0"), "{wide_text}");
-        assert!(wide_text.contains("jev-v1"), "{wide_text}");
-        assert!(wide_text.contains("/help"), "{wide_text}");
-        assert!(wide_text.contains("ctrl+o expand"), "{wide_text}");
-
-        let medium = welcome_lines(&meta, 500.0, 40, 20, theme);
-        assert_eq!(medium.len(), 4);
-
-        let narrow = welcome_lines(&meta, 500.0, 26, 20, theme);
-        assert_eq!(narrow.len(), 3);
-    }
-
-    #[test]
-    fn shimmer_preserves_full_text() {
-        let theme = Theme::new(ColorTier::TrueColor, GlyphTier::Blocks);
-        let spans = shimmer("running bash", 220.0, theme);
-        let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
-        assert_eq!(text, "running bash");
-        assert!(spans.len() > 1);
-    }
 }

@@ -117,7 +117,6 @@ fn record_lines(
                 candidate,
                 target: Some(target.to_owned()),
                 field: Some(field.to_owned()),
-                ..LineSlot::default()
             },
         );
     }

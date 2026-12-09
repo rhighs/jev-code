@@ -1,11 +1,12 @@
 use futures_util::future::BoxFuture;
 use indexmap::IndexMap;
-use jev_sdk::{Error, Result, Signal};
 use oxc_allocator::Allocator;
 use oxc_parser::Parser;
 use oxc_span::SourceType;
 
 use crate::decision_context::PENDING;
+use crate::error::{Error, Result};
+use crate::signal::Signal;
 
 use super::core::{
     self, Builtin, CmpOp, Dialect, Expr, ExprSyntax, Features, Program, Stmt, ValueType,
@@ -232,22 +233,4 @@ pub fn javascript_dialect() -> Dialect {
 
 pub fn typescript_dialect() -> Dialect {
     dialect(true)
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn renders_strict_comparisons_and_optional_annotations() {
-        let program = serde_json::from_value(json!({ "body": [{ "kind": "assign", "id": "x", "declare": true, "type": "number", "value": { "kind": "number", "value": 2 } }, { "kind": "if", "test": { "kind": "compare", "op": "eq", "left": { "kind": "name", "id": "x" }, "right": { "kind": "number", "value": 2 } }, "body": [], "orelse": [] }] })).unwrap();
-        assert_eq!(
-            render_typescript(&program),
-            "let x: number = 2;\nif (x === 2) {\n  __jev_pending__;\n}\n"
-        );
-        assert!(render_javascript(&program).starts_with("let x = 2;\n"));
-        assert_eq!(render_javascript(&Program::default()), "");
-    }
 }

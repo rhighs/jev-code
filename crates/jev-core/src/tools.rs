@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use indexmap::IndexMap;
-use jev_sdk::Signal;
 use serde_json::{Value, json};
 
 use crate::python_ast::{parse_manifest, validate_python_project};
+use crate::signal::Signal;
 use crate::types::{
     Error, Field, FieldKind, Result, Tool, ToolArgs, ToolContext, ToolEffect, ToolResult,
 };
@@ -423,7 +423,11 @@ async fn edit_file(args: &ToolArgs, context: &ToolContext) -> Result<ToolResult>
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::fs;
+
+    use super::{Staged, auto_approved, built_in_tools, commit_all};
+    use crate::error::Result;
+    use crate::signal::Signal;
 
     #[test]
     fn failed_commit_restores_backups_and_removes_new_files() -> Result<()> {
@@ -447,5 +451,15 @@ mod tests {
         assert!(!new.exists());
         assert_eq!(fs::read_dir(root.path())?.count(), 2);
         Ok(())
+    }
+
+    #[test]
+    fn built_in_auto_approval_depends_on_effect_and_confirm_writes() {
+        let tools = built_in_tools();
+        let find = |name: &str| tools.iter().find(|tool| tool.name == name).unwrap();
+        assert!(auto_approved(find("read_file"), Some(true)));
+        assert!(auto_approved(find("write_file"), Some(false)));
+        assert!(!auto_approved(find("write_file"), Some(true)));
+        assert!(!auto_approved(find("bash"), Some(false)));
     }
 }

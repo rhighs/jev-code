@@ -4,13 +4,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use futures_util::future::BoxFuture;
 use indexmap::{IndexMap, IndexSet};
-use jev_sdk::Criteria;
-use jev_sdk::client::choice;
 use serde_json::{Map, Value, json};
 
+use crate::client;
 use crate::decision_context::{AstStateInput, PENDING, ast_decision_state};
 use crate::decisions::{
-    Decisions, PathDecisionRequest, SkipHook, State, WaveQuestionSpec, WaveRequest,
+    Criteria, Decisions, PathDecisionRequest, SkipHook, State, WaveQuestionSpec, WaveRequest,
 };
 use crate::generation::GenerateOptions;
 use crate::grid::MAX_GRID_REQUEST_BYTES;
@@ -232,13 +231,6 @@ fn described(pairs: &[(&str, &str)]) -> Criteria {
         .collect()
 }
 
-fn criteria_map(criteria: &Criteria) -> Map<String, Value> {
-    criteria
-        .iter()
-        .map(|(key, text)| (key.clone(), Value::from(text.as_str())))
-        .collect()
-}
-
 fn instruction(slot: &str) -> String {
     format!(
         "Choose the next valid Python AST production for {slot}. The rendered source marks the slot being filled with {PENDING}. Satisfy the objective with the smallest sufficient program. Complete the current slot only; do not add unrequested behavior."
@@ -291,7 +283,7 @@ pub fn create_builder(shared: Arc<Shared>, input: BuilderInput) -> Result<AstBui
     let reference_forbidden = forbidden("undefined");
     let callee_forbidden = forbidden("arity");
     if input.replay.is_none() {
-        run_context.begin_attempt(&path_scope)?;
+        run_context.invalidate_scope(&path_scope)?;
     }
     Ok(AstBuilder {
         shared,
@@ -496,7 +488,8 @@ impl AstBuilder {
             (first, None)
         } else {
             let instruction = instruction(slot);
-            let questions = json!({ "selection": choice(&instruction, &criteria_map(&criteria)) });
+            let questions =
+                json!({ "selection": client::choice_question(&instruction, &criteria) });
             let core = self.core(Some(slot), scope, &symbols, depth);
             let state = self.state(&preview, core, &questions);
             let request = PathDecisionRequest {
@@ -602,7 +595,7 @@ impl AstBuilder {
                 .map(|item| {
                     (
                         item.slot.clone(),
-                        choice(&instruction(&item.slot), &criteria_map(&item.criteria)),
+                        client::choice_question(&instruction(&item.slot), &item.criteria),
                     )
                 })
                 .collect();
@@ -619,7 +612,6 @@ impl AstBuilder {
                             slot: None,
                             kind: Some(item.kind),
                             identity: DecisionIdentity::default(),
-                            answer: None,
                             answers: Some(item.criteria.clone()),
                         },
                     )

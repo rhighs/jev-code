@@ -7,7 +7,8 @@ use serde::ser::{SerializeMap, SerializeStruct};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 
-pub use jev_sdk::{Error, JsonObject, Result};
+pub use crate::decisions::JsonObject;
+pub use crate::error::{Error, Result};
 
 pub fn js_number<S: Serializer>(
     value: &f64,
@@ -51,10 +52,6 @@ pub enum FieldKind {
         #[serde(skip_serializing_if = "Option::is_none")]
         default: Option<f64>,
     },
-    Boolean,
-    Enum {
-        choices: IndexMap<String, String>,
-    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -82,7 +79,6 @@ pub type ToolArgs = JsonObject;
 
 pub type PathResolver = Arc<dyn Fn(&str) -> Result<PathBuf> + Send + Sync>;
 pub type OutputHook = Arc<dyn Fn(Stream, String) -> BoxFuture<'static, Result<()>> + Send + Sync>;
-pub type RequestCheck = Arc<dyn Fn(u64) -> Result<()> + Send + Sync>;
 pub type ToolHandler = Arc<
     dyn for<'a> Fn(&'a ToolArgs, &'a ToolContext) -> BoxFuture<'a, Result<ToolResult>>
         + Send
@@ -91,22 +87,24 @@ pub type ToolHandler = Arc<
 
 pub struct ToolContext {
     pub workspace: PathBuf,
-    pub signal: jev_sdk::Signal,
+    pub signal: crate::signal::Signal,
     pub resolve_path: PathResolver,
     pub on_output: Option<OutputHook>,
-    pub assert_requests: Option<RequestCheck>,
     pub run_context: crate::run_context::RunContext,
 }
 
 impl ToolContext {
     #[must_use]
-    pub fn new(workspace: PathBuf, signal: jev_sdk::Signal, resolve_path: PathResolver) -> Self {
+    pub fn new(
+        workspace: PathBuf,
+        signal: crate::signal::Signal,
+        resolve_path: PathResolver,
+    ) -> Self {
         Self {
             workspace,
             signal,
             resolve_path,
             on_output: None,
-            assert_requests: None,
             run_context: crate::run_context::RunContext::new(),
         }
     }
@@ -177,7 +175,6 @@ pub enum RepairKind {
     ModuleSubstitution,
     UnitRegeneration,
     ModuleRegeneration,
-    None,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -524,19 +521,6 @@ fn is_zero(value: &u64) -> bool {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum JournalTimestamp {
-    Text(String),
-    Millis(u64),
-}
-
-impl From<String> for JournalTimestamp {
-    fn from(value: String) -> Self {
-        Self::Text(value)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EndData {
     pub status: RunStatus,
@@ -545,8 +529,8 @@ pub struct EndData {
     pub turns: u64,
     pub requests: u64,
     pub usage: Usage,
-    pub started_at: JournalTimestamp,
-    pub ended_at: JournalTimestamp,
+    pub started_at: String,
+    pub ended_at: String,
     pub duration_ms: u64,
 }
 

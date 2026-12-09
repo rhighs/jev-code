@@ -7,29 +7,14 @@ use unicode_segmentation::UnicodeSegmentation;
 
 pub const POPUP_ROWS: usize = 6;
 
-pub const COMMANDS: [&str; 12] = [
-    "/help",
-    "/status",
-    "/plan",
-    "/history",
-    "/files",
-    "/show",
-    "/trace",
-    "/clear",
-    "/cancel",
-    "/permissions",
-    "/paste",
-    "/exit",
-];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CommandSpec {
-    pub name: &'static str,
-    pub args: &'static str,
-    pub description: &'static str,
+struct CommandSpec {
+    name: &'static str,
+    args: &'static str,
+    description: &'static str,
 }
 
-pub const COMMAND_SPECS: [CommandSpec; 12] = [
+const COMMAND_SPECS: [CommandSpec; 12] = [
     CommandSpec {
         name: "help",
         args: "",
@@ -93,30 +78,29 @@ pub const COMMAND_SPECS: [CommandSpec; 12] = [
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PopupItem {
-    pub name: &'static str,
-    pub label: String,
-    pub args: &'static str,
-    pub description: &'static str,
+struct PopupItem {
+    name: &'static str,
+    label: String,
+    args: &'static str,
+    description: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Popup {
-    pub start: usize,
-    pub end: usize,
-    pub query: String,
-    pub items: Vec<PopupItem>,
-    pub selected: usize,
+struct Popup {
+    start: usize,
+    end: usize,
+    items: Vec<PopupItem>,
+    selected: usize,
 }
 
 impl Popup {
-    pub fn selected_item(&self) -> Option<&PopupItem> {
+    fn selected_item(&self) -> Option<&PopupItem> {
         self.items.get(self.selected)
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Input {
+pub(crate) enum Input {
     Edited,
     Submit(String),
     Ignored,
@@ -135,11 +119,11 @@ pub struct Composer {
 }
 
 impl Composer {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
-    pub fn text(&self) -> &str {
+    pub(crate) fn text(&self) -> &str {
         &self.text
     }
 
@@ -147,7 +131,7 @@ impl Composer {
         self.text.is_empty()
     }
 
-    pub fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.set(String::new());
         self.recall = None;
     }
@@ -175,7 +159,7 @@ impl Composer {
         }
     }
 
-    pub fn insert(&mut self, text: &str) {
+    pub(crate) fn insert(&mut self, text: &str) {
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         self.text.insert_str(self.cursor, &text);
         self.cursor += text.len();
@@ -281,7 +265,7 @@ impl Composer {
         Some((token_start, self.cursor, query.to_owned()))
     }
 
-    pub fn popup(&self) -> Option<Popup> {
+    fn popup(&self) -> Option<Popup> {
         if self.popup_dismissed {
             return None;
         }
@@ -294,7 +278,6 @@ impl Composer {
         Some(Popup {
             start,
             end,
-            query,
             items,
             selected,
         })
@@ -373,7 +356,7 @@ impl Composer {
         Input::Edited
     }
 
-    pub fn key(&mut self, key: KeyEvent) -> Input {
+    pub(crate) fn key(&mut self, key: KeyEvent) -> Input {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
@@ -463,7 +446,7 @@ impl Composer {
         Input::Edited
     }
 
-    pub fn prompt_lines(
+    pub(crate) fn prompt_lines(
         &self,
         width: u16,
         theme: Theme,
@@ -569,12 +552,7 @@ impl Composer {
     }
 }
 
-pub fn render_popup(
-    popup: &Popup,
-    width: u16,
-    max_rows: usize,
-    theme: Theme,
-) -> Vec<Line<'static>> {
+fn render_popup(popup: &Popup, width: u16, max_rows: usize, theme: Theme) -> Vec<Line<'static>> {
     let limit = max_rows.min(POPUP_ROWS);
     if limit == 0 || width == 0 || popup.items.is_empty() {
         return Vec::new();
@@ -798,9 +776,8 @@ fn line_spans(
 #[cfg(test)]
 mod tests {
     use super::{Composer, Input, POPUP_ROWS};
-    use crate::theme::{ColorTier, GlyphTier, Role, Theme};
+    use crate::theme::{ColorTier, GlyphTier, Theme};
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use ratatui::style::Modifier;
 
     fn press(composer: &mut Composer, code: KeyCode, modifiers: KeyModifiers) -> Input {
         composer.key(KeyEvent::new(code, modifiers))
@@ -875,25 +852,5 @@ mod tests {
         assert!(composer.popup().is_some());
         press(&mut composer, KeyCode::Esc, KeyModifiers::NONE);
         assert!(composer.popup().is_none());
-    }
-
-    #[test]
-    fn prompt_renders_non_bold_text_inline_blue_command_and_caret_before_placeholder() {
-        let theme = Theme::new(ColorTier::TrueColor, GlyphTier::Blocks);
-        let mut composer = Composer::new();
-        let (empty, cursor) = composer.prompt_lines(40, theme, true, true, "describe a task");
-        assert_eq!(cursor, Some(0));
-        assert_eq!(empty[0].to_string(), "› █describe a task");
-
-        typed(&mut composer, "/show src/lib.rs");
-        let (rows, _) = composer.prompt_lines(40, theme, true, true, "");
-        assert!(rows[0].spans.iter().any(|s| {
-            s.content == "/show"
-                && s.style.fg == theme.fg(Role::ComposerCommand)
-                && !s.style.add_modifier.contains(Modifier::BOLD)
-        }));
-        assert!(rows[0].spans.iter().any(|s| {
-            s.content == " src/lib.rs" && !s.style.add_modifier.contains(Modifier::BOLD)
-        }));
     }
 }

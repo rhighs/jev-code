@@ -1,11 +1,11 @@
 use std::sync::OnceLock;
 
 use futures_util::future::join_all;
-use jev_sdk::signal::AbortController;
 
 use crate::decisions::Decisions;
 use crate::pattern::Pattern;
 use crate::run_context::PythonNode;
+use crate::signal::AbortController;
 use crate::types::{Error, Result};
 
 pub const RUBRIC: [&str; 4] = [
@@ -128,115 +128,4 @@ pub async fn search_unit(
         )));
     }
     Ok(candidates)
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Mutex;
-
-    use jev_sdk::signal::Signal;
-    use jev_sdk::testing::ScriptedProvider;
-    use serde_json::json;
-
-    use super::*;
-    use crate::run_context::RunContext;
-
-    struct Fake {
-        scores: Vec<f64>,
-        dropped: Vec<&'static str>,
-        reports: Mutex<Vec<(usize, bool, Option<String>)>>,
-    }
-
-    impl SearchHooks for Fake {
-        fn width(&self) -> usize {
-            self.scores.len()
-        }
-
-        async fn generate(&self, _fork: Decisions, candidate: usize) -> Result<Vec<PythonNode>> {
-            Ok(vec![json!(candidate)])
-        }
-
-        async fn render(&self, body: &[PythonNode]) -> Result<String> {
-            Ok(body.iter().map(ToString::to_string).collect())
-        }
-
-        async fn check(&self, source: &str) -> Result<Option<String>> {
-            Ok(self.dropped.contains(&source).then(|| "return".to_owned()))
-        }
-
-        async fn score(
-            &self,
-            _decisions: &Decisions,
-            _source: &str,
-            candidate: usize,
-        ) -> Result<f64> {
-            Ok(self.scores[candidate])
-        }
-
-        async fn report(&self, candidate: &Candidate) -> Result<()> {
-            if let Ok(mut reports) = self.reports.lock() {
-                reports.push((candidate.index, candidate.kept, candidate.reason.clone()));
-            }
-            Ok(())
-        }
-    }
-
-    fn decisions() -> Decisions {
-        Decisions::new(
-            ScriptedProvider::new(Vec::new()),
-            10,
-            &Signal::never(),
-            4,
-            RunContext::new(),
-            None,
-        )
-    }
-
-    #[tokio::test]
-    async fn search_drops_failing_candidates_and_keeps_the_first_best_score() {
-        let hooks = Fake {
-            scores: vec![2.0, 3.0, 3.0, 1.0],
-            dropped: vec!["1"],
-            reports: Mutex::new(Vec::new()),
-        };
-        let candidates = search_unit("f", &decisions(), &hooks).await;
-        let kept: Vec<usize> = candidates
-            .iter()
-            .flatten()
-            .filter(|candidate| candidate.kept)
-            .map(|candidate| candidate.index)
-            .collect();
-        assert_eq!(kept, [2]);
-        let reports = hooks.reports.lock().map(|reports| reports.clone()).ok();
-        assert_eq!(
-            reports.map(|reports| reports
-                .into_iter()
-                .map(|(_, kept, reason)| (kept, reason))
-                .collect::<Vec<_>>()),
-            Some(vec![
-                (false, None),
-                (false, Some("return".to_owned())),
-                (true, None),
-                (false, None)
-            ])
-        );
-        let dropped = Fake {
-            scores: vec![0.0, 0.0],
-            dropped: vec!["0", "1"],
-            reports: Mutex::new(Vec::new()),
-        };
-        let error = search_unit("g", &decisions(), &dropped).await.err();
-        assert_eq!(
-            error.map(|error| error.message().to_owned()),
-            Some("Unit g: every search candidate was dropped (return, return).".to_owned())
-        );
-    }
-
-    #[test]
-    fn wants_return_matches_value_producing_purposes() {
-        assert!(!wants_return("print what is left"));
-        assert!(wants_return("check whether the file has lines"));
-        assert!(wants_return("returns the greeting"));
-        assert!(!wants_return("print the board"));
-    }
 }

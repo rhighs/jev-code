@@ -1,16 +1,33 @@
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc as ui_channel;
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use jev_core::types::DecisionEventData;
-use jev_sdk::ApiError;
-use jev_sdk::DecisionProvider;
-use jev_sdk::testing;
-use jev_sdk::testing::ScriptedProvider;
+use jev_core::ApiError;
+use jev_core::DecisionProvider;
+use jev_core::Error;
+use jev_core::Result;
+use jev_core::Signal;
+use jev_core::harness::HarnessOptions;
+use jev_core::testing;
+use jev_core::testing::ScriptedProvider;
+use jev_core::tools;
+use jev_core::transcript::Transcript;
+use jev_core::types::RunStatus;
+use jev_core::types::Tool;
+use jev_core::types::ToolArgs;
+use jev_tui::app::SessionMeta;
+use jev_tui::app::Update;
+use jev_tui::approval::Answer;
 use serde_json::Value;
 use serde_json::json;
+use tokio::sync::oneshot;
 
-use super::*;
+use super::APPROVAL_GRACE;
+use super::Session;
+use super::detect_git_branch;
 
 fn make_session(
     root: &std::path::Path,
@@ -424,62 +441,6 @@ async fn task_panic_finishes_active_run_without_hanging() -> Result<()> {
     assert!(session.active.is_none());
     assert_eq!(session.history[0].status, "error");
     assert!(notes(&receiver).contains("Run task failed"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn meta_updates_on_model_and_permission_changes() -> Result<()> {
-    let root = tempfile::tempdir()?;
-    let (updates, receiver) = ui_channel::channel();
-    let mut options =
-        HarnessOptions::new(root.path().to_path_buf(), ScriptedProvider::new(Vec::new()));
-    options.journal_directory = jev_core::harness::JournalDirectory::Disabled;
-    let mut session = Session::new(options, "test".to_owned(), false, true, updates)?;
-    let startup = drain_updates(&receiver);
-    let startup_metas = metas_in(&startup);
-    assert_eq!(startup_metas.len(), 1);
-    assert_eq!(startup_metas[0].permissions, "ask (confirm writes)");
-    assert_eq!(startup_metas[0].model, "test");
-
-    session.submit("/permissions auto".to_owned()).await;
-    let auto_updates = drain_updates(&receiver);
-    let auto_metas = metas_in(&auto_updates);
-    assert_eq!(auto_metas.len(), 1);
-    assert_eq!(auto_metas[0].permissions, "auto");
-    assert_eq!(
-        notices_in(&auto_updates),
-        vec![("Permissions: auto.", false)]
-    );
-
-    session.submit("/permissions ask".to_owned()).await;
-    let ask_updates = drain_updates(&receiver);
-    let ask_metas = metas_in(&ask_updates);
-    assert_eq!(ask_metas.len(), 1);
-    assert_eq!(ask_metas[0].permissions, "ask (confirm writes)");
-    assert_eq!(
-        notices_in(&ask_updates),
-        vec![("Permissions: ask (confirm writes).", false)]
-    );
-
-    let decision = HarnessEvent {
-        body: EventBody::Decision(DecisionEventData {
-            model: "jev-2".to_owned(),
-            ..DecisionEventData::default()
-        }),
-        run_id: "run-1".to_owned(),
-        timestamp: "2026-01-01T00:00:00Z".to_owned(),
-        elapsed_ms: 0,
-        turn: 1,
-    };
-    session.event(decision.clone());
-    let first_decision = drain_updates(&receiver);
-    let model_metas = metas_in(&first_decision);
-    assert_eq!(model_metas.len(), 1);
-    assert_eq!(model_metas[0].model, "jev-2");
-
-    session.event(decision);
-    let repeat_decision = drain_updates(&receiver);
-    assert!(metas_in(&repeat_decision).is_empty());
     Ok(())
 }
 

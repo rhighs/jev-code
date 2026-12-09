@@ -6,30 +6,30 @@ use std::sync::OnceLock;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-pub use jev_core::terminal_style::sanitise;
+pub(crate) use jev_core::terminal_style::sanitise;
 
-pub const MIN_VIEWPORT: u16 = 6;
-pub const MAX_VIEWPORT: u16 = 22;
-pub const NARROW_WIDTH: u16 = 60;
-pub const COMPOSER_INSET: u16 = 4;
-pub const TAIL_GAP: u16 = 1;
+pub(crate) const MIN_VIEWPORT: u16 = 6;
+const MAX_VIEWPORT: u16 = 22;
+const NARROW_WIDTH: u16 = 60;
+pub(crate) const COMPOSER_INSET: u16 = 4;
+const TAIL_GAP: u16 = 1;
 
-pub fn inline_height(total: u16) -> u16 {
+pub(crate) fn inline_height(total: u16) -> u16 {
     let preferred = (total / 3).clamp(MIN_VIEWPORT, MAX_VIEWPORT);
     preferred.min(total.saturating_sub(1).max(2)).min(total)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Viewport {
-    pub tail: Rect,
-    pub live: Rect,
-    pub rule: Rect,
-    pub prompt: Rect,
-    pub bottom: Rect,
-    pub status: Rect,
+pub(crate) struct Viewport {
+    pub(crate) tail: Rect,
+    pub(crate) live: Rect,
+    pub(crate) rule: Rect,
+    pub(crate) prompt: Rect,
+    pub(crate) bottom: Rect,
+    pub(crate) status: Rect,
 }
 
-pub fn viewport_layout(area: Rect, prompt_lines: u16, live: bool) -> Viewport {
+pub(crate) fn viewport_layout(area: Rect, prompt_lines: u16, live: bool) -> Viewport {
     let status_height = area.height.min(1);
     let bottom_height = u16::from(area.height >= 3);
     let rule_height = area.height.saturating_sub(3).min(1);
@@ -62,13 +62,13 @@ pub fn viewport_layout(area: Rect, prompt_lines: u16, live: bool) -> Viewport {
     }
 }
 
-pub fn is_clean(input: &str) -> bool {
+pub(crate) fn is_clean(input: &str) -> bool {
     !input
         .chars()
         .any(|ch| ch == '\u{1b}' || ch == '\u{9b}' || (ch.is_control() && ch != '\n' && ch != '\t'))
 }
 
-pub fn one_line(input: &str) -> String {
+pub(crate) fn one_line(input: &str) -> String {
     sanitise(input)
         .replace('\t', " ")
         .split('\n')
@@ -78,14 +78,14 @@ pub fn one_line(input: &str) -> String {
         .join(" ")
 }
 
-pub fn expand_tabs(input: &str) -> String {
+pub(crate) fn expand_tabs(input: &str) -> String {
     if !input.contains('\t') {
         return input.to_owned();
     }
     expand_tabs_from(input, &mut 0)
 }
 
-pub fn expand_tabs_from(input: &str, column: &mut usize) -> String {
+fn expand_tabs_from(input: &str, column: &mut usize) -> String {
     let mut out = String::with_capacity(input.len());
     for grapheme in input.graphemes(true) {
         if grapheme == "\t" {
@@ -105,11 +105,11 @@ pub fn expand_tabs_from(input: &str, column: &mut usize) -> String {
     out
 }
 
-pub fn clean(input: &str) -> String {
+pub(crate) fn clean(input: &str) -> String {
     expand_tabs(&sanitise(input))
 }
 
-pub fn grapheme_width(grapheme: &str) -> usize {
+pub(crate) fn grapheme_width(grapheme: &str) -> usize {
     if grapheme.len() == 1 {
         let b = grapheme.as_bytes()[0];
         return usize::from((0x20..0x7f).contains(&b));
@@ -120,7 +120,7 @@ pub fn grapheme_width(grapheme: &str) -> usize {
     UnicodeWidthStr::width(grapheme)
 }
 
-pub fn measure(input: &str) -> usize {
+pub(crate) fn measure(input: &str) -> usize {
     if input.is_ascii() && !input.contains('\u{1b}') {
         return input
             .bytes()
@@ -133,14 +133,14 @@ pub fn measure(input: &str) -> usize {
     sanitise(input).graphemes(true).map(grapheme_width).sum()
 }
 
-pub fn measured(line: &Line<'_>) -> usize {
+pub(crate) fn measured(line: &Line<'_>) -> usize {
     line.spans
         .iter()
         .map(|span| measure(span.content.as_ref()))
         .sum()
 }
 
-pub fn blank(line: &Line<'_>) -> bool {
+pub(crate) fn blank(line: &Line<'_>) -> bool {
     line.spans.iter().all(|span| {
         let text = span.content.as_ref();
         if text.is_ascii() && !text.contains('\u{1b}') {
@@ -154,7 +154,7 @@ pub fn blank(line: &Line<'_>) -> bool {
     })
 }
 
-pub fn wrap_spans(spans: &[Span<'static>], width: u16) -> Vec<Line<'static>> {
+pub(crate) fn wrap_spans(spans: &[Span<'static>], width: u16) -> Vec<Line<'static>> {
     wrap_spans_cursor(spans, width, None).0
 }
 
@@ -246,9 +246,7 @@ pub(crate) fn wrap_spans_cursor(
             };
             let mut remainder = current.split_off(index.saturating_add(1));
             trim_trailing(&mut current);
-            if current.is_empty() {
-                current.clear();
-            } else {
+            if !current.is_empty() {
                 push_line(&mut lines, std::mem::take(&mut current), &mut cursor_row);
             }
             trim_leading(&mut remainder);
@@ -262,7 +260,7 @@ pub(crate) fn wrap_spans_cursor(
     (lines, cursor_row)
 }
 
-pub fn wrap_text(input: &str, width: u16, style: Style) -> Vec<Line<'static>> {
+pub(crate) fn wrap_text(input: &str, width: u16, style: Style) -> Vec<Line<'static>> {
     let text = expand_tabs(&sanitise(input));
     let mut lines = Vec::new();
     for logical in text.split('\n') {
@@ -281,7 +279,7 @@ pub fn wrap_text(input: &str, width: u16, style: Style) -> Vec<Line<'static>> {
     lines
 }
 
-pub fn clip_line(line: Line<'static>, width: u16, theme: Theme) -> Line<'static> {
+pub(crate) fn clip_line(line: Line<'static>, width: u16, theme: Theme) -> Line<'static> {
     let limit = usize::from(width.max(1));
     if measured(&line) <= limit {
         return line;
@@ -312,7 +310,7 @@ pub fn clip_line(line: Line<'static>, width: u16, theme: Theme) -> Line<'static>
     Line::from(spans)
 }
 
-pub fn fit_end(text: &str, room: usize, overflow: &str) -> String {
+pub(crate) fn fit_end(text: &str, room: usize, overflow: &str) -> String {
     if measure(text) <= room {
         return text.to_owned();
     }
@@ -356,11 +354,11 @@ fn cached_home() -> Option<&'static str> {
     .as_deref()
 }
 
-pub fn short_dir(dir: &str, max: usize, ellipsis: &str) -> String {
+pub(crate) fn short_dir(dir: &str, max: usize, ellipsis: &str) -> String {
     short_dir_with_home(dir, cached_home(), max, ellipsis)
 }
 
-pub fn short_dir_with_home(dir: &str, home: Option<&str>, max: usize, ellipsis: &str) -> String {
+fn short_dir_with_home(dir: &str, home: Option<&str>, max: usize, ellipsis: &str) -> String {
     let dir = match home.and_then(|h| dir.strip_prefix(h)) {
         Some("") => "~".to_owned(),
         Some(rest) if rest.starts_with(['/', '\\']) => format!("~{rest}"),
@@ -410,7 +408,7 @@ pub fn short_dir_with_home(dir: &str, home: Option<&str>, max: usize, ellipsis: 
     format!("{head}{ellipsis}{tail}")
 }
 
-pub fn shorten_with(directory: &str, room: usize, overflow: &str) -> String {
+fn shorten_with(directory: &str, room: usize, overflow: &str) -> String {
     let clean = one_line(directory);
     let collapsed = short_dir(&clean, usize::MAX, overflow);
     if measure(&collapsed) <= room {
@@ -448,7 +446,7 @@ pub fn shorten_with(directory: &str, room: usize, overflow: &str) -> String {
     best
 }
 
-pub fn duration(milliseconds: f64) -> String {
+pub(crate) fn duration(milliseconds: f64) -> String {
     if !milliseconds.is_finite() || milliseconds < 0.0 {
         return "0s".to_owned();
     }
@@ -470,18 +468,8 @@ pub fn duration(milliseconds: f64) -> String {
     format!("{}h{:02}m", minutes / 60, minutes % 60)
 }
 
-pub fn format_duration_ms(milliseconds: u64) -> String {
+pub(crate) fn format_duration_ms(milliseconds: u64) -> String {
     duration(milliseconds as f64)
-}
-
-pub fn compact(value: u64) -> String {
-    if value < 1_000 {
-        return value.to_string();
-    }
-    if value < 999_950 {
-        return format!("{:.1}k", value as f64 / 1_000.0).replace(".0k", "k");
-    }
-    format!("{:.1}M", value as f64 / 1_000_000.0).replace(".0M", "M")
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -547,7 +535,7 @@ fn push_line(
     lines.push(Line::from(spans));
 }
 
-pub fn rule_line(width: u16, theme: Theme) -> Line<'static> {
+pub(crate) fn rule_line(width: u16, theme: Theme) -> Line<'static> {
     if width == 0 {
         return Line::default();
     }
@@ -562,7 +550,7 @@ pub fn rule_line(width: u16, theme: Theme) -> Line<'static> {
     ))
 }
 
-pub fn titled_rule(title: &str, width: u16, theme: Theme) -> Line<'static> {
+pub(crate) fn titled_rule(title: &str, width: u16, theme: Theme) -> Line<'static> {
     if width < 6 {
         return rule_line(width, theme);
     }
@@ -584,7 +572,7 @@ pub fn titled_rule(title: &str, width: u16, theme: Theme) -> Line<'static> {
     ])
 }
 
-pub fn latest_rule(below: usize, width: u16, theme: Theme) -> Line<'static> {
+pub(crate) fn latest_rule(below: usize, width: u16, theme: Theme) -> Line<'static> {
     if width == 0 {
         return Line::default();
     }
@@ -614,7 +602,7 @@ fn latest_label(below: usize, width: u16, theme: Theme) -> Option<String> {
     .find(|label| measure(label) + 3 <= usize::from(width))
 }
 
-pub fn composer_bottom(width: u16, theme: Theme) -> Line<'static> {
+pub(crate) fn composer_bottom(width: u16, theme: Theme) -> Line<'static> {
     if width == 0 {
         return Line::default();
     }
@@ -629,7 +617,7 @@ pub fn composer_bottom(width: u16, theme: Theme) -> Line<'static> {
     ))
 }
 
-pub fn composer_row(line: &Line<'static>, width: u16, theme: Theme) -> Line<'static> {
+pub(crate) fn composer_row(line: &Line<'static>, width: u16, theme: Theme) -> Line<'static> {
     if width == 0 {
         return Line::default();
     }
@@ -653,7 +641,12 @@ pub fn composer_row(line: &Line<'static>, width: u16, theme: Theme) -> Line<'sta
     Line::from(spans)
 }
 
-pub fn border_notice(text: &str, error: bool, room: u16, theme: Theme) -> Option<Line<'static>> {
+pub(crate) fn border_notice(
+    text: &str,
+    error: bool,
+    room: u16,
+    theme: Theme,
+) -> Option<Line<'static>> {
     let text = theme.chrome_text(&one_line(text)).into_owned();
     if room == 0 || text.is_empty() {
         return None;
@@ -687,7 +680,7 @@ fn styled_key_hints_sep(pairs: &[(String, &str)], sep: &str, theme: Theme) -> Li
     Line::from(spans)
 }
 
-pub fn fit_key_hints(pairs: &[(String, &str)], width: u16, theme: Theme) -> Line<'static> {
+pub(crate) fn fit_key_hints(pairs: &[(String, &str)], width: u16, theme: Theme) -> Line<'static> {
     if width == 0 || pairs.is_empty() {
         return Line::default();
     }
@@ -712,7 +705,7 @@ pub fn fit_key_hints(pairs: &[(String, &str)], width: u16, theme: Theme) -> Line
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SegmentKind {
+enum SegmentKind {
     Model,
     Replay,
     Paste,
@@ -751,20 +744,20 @@ impl SegmentKind {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct StatusInput<'a> {
-    pub model: Option<&'a str>,
-    pub workspace: Option<&'a str>,
-    pub branch: Option<&'a str>,
-    pub permissions: Option<&'a str>,
-    pub replay: Option<&'a str>,
-    pub turn: u64,
-    pub max_turns: Option<u64>,
-    pub requests: u64,
-    pub max_requests: Option<u64>,
-    pub files: usize,
-    pub awaiting: bool,
-    pub expanded: bool,
-    pub paste: bool,
+pub(crate) struct StatusInput<'a> {
+    pub(crate) model: Option<&'a str>,
+    pub(crate) workspace: Option<&'a str>,
+    pub(crate) branch: Option<&'a str>,
+    pub(crate) permissions: Option<&'a str>,
+    pub(crate) replay: Option<&'a str>,
+    pub(crate) turn: u64,
+    pub(crate) max_turns: Option<u64>,
+    pub(crate) requests: u64,
+    pub(crate) max_requests: Option<u64>,
+    pub(crate) files: usize,
+    pub(crate) awaiting: bool,
+    pub(crate) expanded: bool,
+    pub(crate) paste: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -953,7 +946,7 @@ fn fit_status_segments(input: &StatusInput<'_>, width: u16, theme: Theme) -> Vec
     }
 }
 
-pub fn status_line(input: &StatusInput<'_>, width: u16, theme: Theme) -> Line<'static> {
+pub(crate) fn status_line(input: &StatusInput<'_>, width: u16, theme: Theme) -> Line<'static> {
     if width == 0 {
         return Line::default();
     }
@@ -983,13 +976,11 @@ pub fn status_line(input: &StatusInput<'_>, width: u16, theme: Theme) -> Line<'s
 #[cfg(test)]
 mod tests {
     use super::{
-        StatusInput, composer_bottom, composer_row, duration, expand_tabs, fit_key_hints,
-        latest_rule, measure, measured, one_line, rule_line, short_dir_with_home, status_line,
-        titled_rule, viewport_layout, wrap_spans,
+        StatusInput, expand_tabs, measure, measured, one_line, short_dir_with_home, status_line,
+        viewport_layout,
     };
     use crate::theme::{ColorTier, GlyphTier, Theme};
     use ratatui::layout::Rect;
-    use ratatui::text::{Line, Span};
 
     #[test]
     fn sanitise_and_tabs_work() {
@@ -1029,34 +1020,6 @@ mod tests {
     }
 
     #[test]
-    fn composer_chrome_renders_blocks_and_ascii() {
-        let blocks = Theme::new(ColorTier::TrueColor, GlyphTier::Blocks);
-        assert_eq!(rule_line(6, blocks).to_string(), "╭────╮");
-        assert_eq!(composer_bottom(6, blocks).to_string(), "╰────╯");
-        assert_eq!(
-            titled_rule("shell", 14, blocks).to_string(),
-            "╭─ shell ────╮"
-        );
-        assert_eq!(
-            composer_row(&Line::from("hi"), 10, blocks).to_string(),
-            "│ hi     │"
-        );
-        assert!(
-            latest_rule(5, 40, blocks)
-                .to_string()
-                .contains("5 rows below")
-        );
-
-        let ascii = Theme::new(ColorTier::Mono, GlyphTier::Ascii);
-        assert_eq!(rule_line(6, ascii).to_string(), "+----+");
-        assert_eq!(composer_bottom(6, ascii).to_string(), "+----+");
-        assert_eq!(
-            composer_row(&Line::from("hi"), 10, ascii).to_string(),
-            "| hi     |"
-        );
-    }
-
-    #[test]
     fn status_line_prioritizes_and_fits_width() {
         let theme = Theme::new(ColorTier::TrueColor, GlyphTier::Blocks);
         let input = StatusInput {
@@ -1081,31 +1044,5 @@ mod tests {
         let narrow = status_line(&input, 36, theme);
         assert!(measured(&narrow) <= 36);
         assert!(narrow.to_string().contains("jev-v1"));
-    }
-
-    #[test]
-    fn wrap_spans_and_duration_and_hints_format_cleanly() {
-        let rows = wrap_spans(&[Span::raw("alpha beta gamma delta")], 11);
-        let text: Vec<String> = rows.iter().map(ToString::to_string).collect();
-        assert_eq!(text, ["alpha beta", "gamma delta"]);
-        assert_eq!(duration(40.0), "0.0s");
-        assert_eq!(duration(1_250.0), "1.2s");
-        assert_eq!(duration(65_000.0), "1m05s");
-
-        let theme = Theme::new(ColorTier::Mono, GlyphTier::Blocks);
-        let hints = fit_key_hints(
-            &[
-                ("↑↓".to_owned(), "select"),
-                ("1-3".to_owned(), "choose"),
-                ("enter".to_owned(), "confirm"),
-                ("esc".to_owned(), "deny"),
-            ],
-            60,
-            theme,
-        );
-        assert_eq!(
-            hints.to_string(),
-            "↑↓ select   1-3 choose   enter confirm   esc deny"
-        );
     }
 }

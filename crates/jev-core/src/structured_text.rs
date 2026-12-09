@@ -1,13 +1,12 @@
 use indexmap::IndexSet;
-use jev_sdk::{Criteria, Error, Result};
 use serde_json::{Value, json};
 
+use crate::client;
 use crate::decision_context::utf16_prefix;
-use crate::decisions::{Decisions, State, json_bytes};
+use crate::decisions::{Criteria, Decisions, State, json_bytes};
+use crate::error::{Error, Result};
 use crate::generation::{GenerateOptions, TextUpdate};
-use crate::grid::{
-    MAX_GRID_REQUEST_BYTES, choice_question, compact_context, grid_cursor, with_generation,
-};
+use crate::grid::{MAX_GRID_REQUEST_BYTES, compact_context, grid_cursor, with_generation};
 use crate::pattern::Pattern;
 use crate::types::{Decoder, TextChange, TextProgress};
 
@@ -146,7 +145,7 @@ pub async fn generate_structured_text(
             Value::String(text.clone())
         );
         if json_bytes(
-            &json!({ "state": input, "questions": { "selection": choice_question(&instruction, &criteria) } }),
+            &json!({ "state": input, "questions": { "selection": client::choice_question(&instruction, &criteria) } }),
         ) > MAX_GRID_REQUEST_BYTES
         {
             return Err(Error::limit(format!(

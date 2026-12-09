@@ -4,9 +4,10 @@ use std::time::Duration;
 use indexmap::IndexMap;
 
 use futures_util::future::BoxFuture;
-use jev_sdk::Signal;
 
 use crate::decision_context::PENDING;
+use crate::error::Result;
+use crate::signal::Signal;
 
 use super::core::{self, Dialect, Expr, ExprSyntax, Features, Program, Stmt, ValueType};
 use super::toolchain::{self, ToolRun};
@@ -96,14 +97,7 @@ fn statement(stmt: &Stmt, indent: &str) -> Vec<String> {
             lines.push(format!("{indent}}}"));
             lines
         }
-        Stmt::Foreach {
-            id, iterable, body, ..
-        } => {
-            let mut lines = vec![format!("{indent}for {id} in {} {{", expr(iterable))];
-            lines.extend(inner(body, indent));
-            lines.push(format!("{indent}}}"));
-            lines
-        }
+        Stmt::Foreach { .. } => Vec::new(),
         Stmt::Return { value } => vec![format!(
             "{indent}return{};",
             value
@@ -165,7 +159,7 @@ pub fn render(program: &Program) -> String {
     format!("{}\n", lines.join("\n"))
 }
 
-fn validate<'a>(source: &'a str, signal: &'a Signal) -> BoxFuture<'a, jev_sdk::Result<()>> {
+fn validate<'a>(source: &'a str, signal: &'a Signal) -> BoxFuture<'a, Result<()>> {
     Box::pin(async move {
         let dir = toolchain::temp_dir("jev-rust-")?;
         toolchain::write_file(dir.path().join("main.rs"), source).await?;

@@ -24,8 +24,43 @@ fn mono() -> Theme {
     Theme::new(ColorTier::Mono, GlyphTier::Blocks)
 }
 
+const SAMPLE_EVENTS: &str = concat!(
+    r#"{"type":"start","runId":"<run>","timestamp":"<ts>","elapsedMs":0,"turn":0,"data":{"schema":1,"prompt":"Write hello into hello.txt and print it.","workspace":"<ws>","decoder":"dynamic","limits":{"turns":50,"requests":512},"journal":null}}"#,
+    "\n",
+    r#"{"type":"turn","runId":"<run>","timestamp":"<ts>","elapsedMs":0,"turn":1,"data":{"files":0,"plan":""}}"#,
+    "\n",
+    r#"{"type":"decision","runId":"<run>","timestamp":"<ts>","elapsedMs":0,"turn":1,"data":{"choice":"write_file","confidence":1,"model":"scripted-test"}}"#,
+    "\n",
+    r#"{"type":"action","runId":"<run>","timestamp":"<ts>","elapsedMs":0,"turn":1,"data":{"tool":"write_file"}}"#,
+    "\n",
+    r#"{"type":"text","runId":"<run>","timestamp":"<ts>","elapsedMs":0,"turn":1,"data":{"field":"content","bytes":6,"done":true,"change":{"replace":"hello\n"},"decoder":"grid","step":1,"cursor":{"row":1,"column":0,"offset":6}}}"#,
+    "\n",
+    r#"{"type":"text","runId":"<run>","timestamp":"<ts>","elapsedMs":0,"turn":1,"data":{"field":"path","bytes":9,"done":true,"change":{"replace":"hello.txt"},"decoder":"grid","step":1,"cursor":{"row":0,"column":9,"offset":9}}}"#,
+    "\n",
+    r#"{"type":"tool_start","runId":"<run>","timestamp":"<ts>","elapsedMs":0,"turn":1,"data":{"tool":"write_file","args":{"path":"hello.txt","content":"hello\n"}}}"#,
+    "\n",
+    r#"{"type":"tool_end","runId":"<run>","timestamp":"<ts>","elapsedMs":0,"turn":1,"data":{"turn":1,"tool":"write_file","args":{"path":"hello.txt","content":"hello\n"},"result":{"ok":true,"output":"Wrote 6 bytes to hello.txt.","data":{"path":"<ws>/hello.txt","bytes":6}}}}"#,
+    "\n",
+    r#"{"type":"turn","runId":"<run>","timestamp":"<ts>","elapsedMs":0,"turn":2,"data":{"files":1,"plan":""}}"#,
+    "\n",
+    r#"{"type":"decision","runId":"<run>","timestamp":"<ts>","elapsedMs":0,"turn":2,"data":{"choice":"bash","confidence":1,"model":"scripted-test"}}"#,
+    "\n",
+    r#"{"type":"action","runId":"<run>","timestamp":"<ts>","elapsedMs":0,"turn":2,"data":{"tool":"bash"}}"#,
+    "\n",
+    r#"{"type":"tool_start","runId":"<run>","timestamp":"<ts>","elapsedMs":0,"turn":2,"data":{"tool":"bash","args":{"command":"cat hello.txt","cwd":"."}}}"#,
+    "\n",
+    r#"{"type":"tool_output","runId":"<run>","timestamp":"<ts>","elapsedMs":0,"turn":2,"data":{"stream":"stdout","text":"hello\n"}}"#,
+    "\n",
+    r#"{"type":"tool_end","runId":"<run>","timestamp":"<ts>","elapsedMs":0,"turn":2,"data":{"turn":2,"tool":"bash","args":{"command":"cat hello.txt","cwd":"."},"result":{"ok":true,"output":"hello\n","data":{"exitCode":0}}}}"#,
+    "\n",
+    r#"{"type":"decision","runId":"<run>","timestamp":"<ts>","elapsedMs":0,"turn":3,"data":{"choice":"finish","confidence":1,"model":"scripted-test"}}"#,
+    "\n",
+    r#"{"type":"end","runId":"<run>","timestamp":"<ts>","elapsedMs":0,"turn":3,"data":{"status":"completed","summary":"Wrote hello.txt.\nBash exited with code 0.","modelSummary":null,"turns":3,"requests":3,"usage":{"inputTokens":30,"outputTokens":10},"startedAt":"<ts>","endedAt":"<ts>","durationMs":0}}"#,
+    "\n",
+);
+
 fn events() -> Result<Vec<HarnessEvent>, String> {
-    include_str!("../../jev-core/tests/fixtures/events-baseline.jsonl")
+    SAMPLE_EVENTS
         .lines()
         .map(|line| serde_json::from_str(line).map_err(|error| format!("{error}: {line}")))
         .collect()
@@ -260,14 +295,10 @@ fn diff_emphasis_and_ctrl_o_expand_toggle() {
     let after = "ctx1\nctx2\nlet val = 99;\nmid1\nmid2\nmid3\nmid4\nmid5\nnew_tail\n";
     let hunk = diff_lines(before, after, 2);
     let item = Item::Tool(ToolItem {
-        turn: 1,
         status: ToolStatus::Done,
         tool: "edit_file".to_owned(),
         target: "src/lib.rs".to_owned(),
-        body: Some(Body::Diff {
-            path: "src/lib.rs".to_owned(),
-            hunk,
-        }),
+        body: Some(Body::Diff { hunk }),
         started_ms: 0,
         duration_ms: Some(150),
         requests: 2,
@@ -318,6 +349,27 @@ fn diff_emphasis_and_ctrl_o_expand_toggle() {
     let after_toggle = draw_app(&mut app, 80, 24, t0).join("\n");
     assert!(after_toggle.contains("calls expanded"), "{after_toggle}");
     assert!(after_toggle.contains("ctx1"), "{after_toggle}");
+
+    let many: String = (0..12).map(|i| format!("line {i}\n")).collect();
+    let long_diff = Item::Tool(ToolItem {
+        status: ToolStatus::Done,
+        tool: "edit_file".to_owned(),
+        target: "big.txt".to_owned(),
+        body: Some(Body::Diff {
+            hunk: diff_lines("", &many, 2),
+        }),
+        started_ms: 0,
+        duration_ms: None,
+        requests: 0,
+        exit_code: None,
+        host: false,
+    });
+    let long_lines = transcript_lines(
+        std::slice::from_ref(&long_diff),
+        Ctx::new(theme, 80, 0.0, false),
+    );
+    assert_eq!(long_lines.len(), 10);
+    assert_eq!(long_lines[9].to_string(), "   +4 more lines");
 }
 
 #[test]
@@ -425,12 +477,10 @@ fn ascii_tier_and_narrow_width_have_zero_unicode_leaks() -> Result<(), String> {
     }
     app.update_at(Update::Trace(2), t0);
     app.transcript.items.push(Item::Tool(ToolItem {
-        turn: 2,
         status: ToolStatus::Done,
         tool: "edit_file".to_owned(),
         target: "a.rs".to_owned(),
         body: Some(Body::Diff {
-            path: "a.rs".to_owned(),
             hunk: diff_lines("a\nb\n1\n2\n3\n4\nc\n", "a\nB\n1\n2\n3\n4\nC\n", 1),
         }),
         started_ms: 0,

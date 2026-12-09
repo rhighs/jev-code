@@ -3,13 +3,13 @@ use unicode_segmentation::UnicodeSegmentation;
 const MARK: char = '\u{e007f}';
 const TAG: u32 = 0xe0000;
 
-pub fn clickable(url: &str) -> bool {
+pub(crate) fn clickable(url: &str) -> bool {
     (url.starts_with("https://") || url.starts_with("http://"))
         && url.len() <= 2048
         && url.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
-pub fn mark(text: &str, url: &str) -> String {
+pub(crate) fn mark(text: &str, url: &str) -> String {
     let tag: String = std::iter::once(MARK)
         .chain(
             url.chars()
@@ -27,11 +27,11 @@ pub fn mark(text: &str, url: &str) -> String {
         .collect()
 }
 
-pub fn marked(text: &str) -> bool {
+pub(crate) fn marked(text: &str) -> bool {
     text.contains(MARK)
 }
 
-pub fn split(symbol: &str) -> (&str, Option<String>) {
+pub(crate) fn split(symbol: &str) -> (&str, Option<String>) {
     let Some(at) = symbol.find(MARK) else {
         return (symbol, None);
     };
@@ -44,7 +44,7 @@ pub fn split(symbol: &str) -> (&str, Option<String>) {
     (&symbol[..at], url)
 }
 
-pub fn host(url: &str) -> &str {
+pub(crate) fn host(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     rest.split(['/', '?', '#']).next().unwrap_or(rest)
 }

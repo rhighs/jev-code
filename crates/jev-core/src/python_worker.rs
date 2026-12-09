@@ -2,13 +2,13 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use jev_sdk::signal::Signal;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::env;
+use crate::signal::Signal;
 use crate::types::{Error, Result};
 
 const PROGRAM: &str = include_str!("python_worker.py");
@@ -68,18 +68,19 @@ impl PythonCall {
         self
     }
 
+    #[cfg(test)]
     #[must_use]
-    pub fn with_timeout_ms(mut self, timeout_ms: u64) -> Self {
+    pub(crate) fn with_timeout_ms(mut self, timeout_ms: u64) -> Self {
         self.timeout_ms = Some(timeout_ms);
         self
     }
 }
 
 #[derive(Clone, Debug)]
-pub struct PythonWorkerOptions {
-    pub program: String,
-    pub timeout_ms: u64,
-    pub crash_limit: u32,
+struct PythonWorkerOptions {
+    program: String,
+    timeout_ms: u64,
+    crash_limit: u32,
 }
 
 impl Default for PythonWorkerOptions {
@@ -100,6 +101,7 @@ struct Pending {
 
 struct Live {
     generation: u64,
+    #[cfg(test)]
     pid: Option<u32>,
     requests: mpsc::UnboundedSender<Vec<u8>>,
     kill: oneshot::Sender<()>,
@@ -117,6 +119,7 @@ struct State {
     pending: HashMap<u64, Pending>,
     next_id: u64,
     generation: u64,
+    #[cfg(test)]
     spawns: u64,
     crashes: u32,
     fallback: bool,
@@ -136,7 +139,15 @@ type Started = (u64, u64, oneshot::Receiver<Result<Value>>);
 
 impl Default for PythonWorker {
     fn default() -> Self {
-        Self::new(PythonWorkerOptions::default())
+        Self {
+            shared: Arc::new(Shared {
+                options: PythonWorkerOptions::default(),
+                state: Mutex::new(State {
+                    next_id: 1,
+                    ..State::default()
+                }),
+            }),
+        }
     }
 }
 
@@ -147,8 +158,9 @@ impl Drop for PythonWorker {
 }
 
 impl PythonWorker {
+    #[cfg(test)]
     #[must_use]
-    pub fn new(options: PythonWorkerOptions) -> Self {
+    fn new(options: PythonWorkerOptions) -> Self {
         Self {
             shared: Arc::new(Shared {
                 options,
@@ -160,23 +172,27 @@ impl PythonWorker {
         }
     }
 
+    #[cfg(test)]
     #[must_use]
-    pub fn alive(&self) -> bool {
+    pub(crate) fn alive(&self) -> bool {
         self.shared.lock().live.is_some()
     }
 
+    #[cfg(test)]
     #[must_use]
-    pub fn using_fallback(&self) -> bool {
+    fn using_fallback(&self) -> bool {
         self.shared.lock().fallback
     }
 
+    #[cfg(test)]
     #[must_use]
-    pub fn spawn_count(&self) -> u64 {
+    pub(crate) fn spawn_count(&self) -> u64 {
         self.shared.lock().spawns
     }
 
+    #[cfg(test)]
     #[must_use]
-    pub fn child_id(&self) -> Option<u32> {
+    fn child_id(&self) -> Option<u32> {
         self.shared.lock().live.as_ref().and_then(|live| live.pid)
     }
 
@@ -292,7 +308,10 @@ impl Shared {
     }
 
     fn spawn_live(self: &Arc<Self>, state: &mut State) -> Result<Live> {
-        state.spawns += 1;
+        #[cfg(test)]
+        {
+            state.spawns += 1;
+        }
         let mut child = self.command().spawn()?;
         let (Some(stdin), Some(stdout), Some(stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
@@ -302,6 +321,7 @@ impl Shared {
 
         state.generation += 1;
         let generation = state.generation;
+        #[cfg(test)]
         let pid = child.id();
         let (requests, queue) = mpsc::unbounded_channel();
         let (kill, killed) = oneshot::channel();
@@ -316,6 +336,7 @@ impl Shared {
         ));
         Ok(Live {
             generation,
+            #[cfg(test)]
             pid,
             requests,
             kill,
@@ -382,7 +403,10 @@ impl Shared {
         max_bytes: usize,
         timeout_ms: u64,
     ) -> Result<Value> {
-        self.lock().spawns += 1;
+        #[cfg(test)]
+        {
+            self.lock().spawns += 1;
+        }
         let mut child = self.command().spawn().map_err(|error| {
             Error::failed(format!("Failed to start {}: {error}", self.options.program))
         })?;
@@ -589,8 +613,11 @@ fn cancelled(signal: &Signal) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use jev_sdk::signal::AbortController;
+    use serde_json::{Value, json};
+
+    use super::{PythonCall, PythonOperation, PythonWorker, PythonWorkerOptions};
+    use crate::error::{Error, Result};
+    use crate::signal::{AbortController, Signal};
 
     fn tree() -> Value {
         json!({ "_type": "Module", "body": [], "type_ignores": [] })
@@ -619,17 +646,6 @@ mod tests {
 
     async fn unparse(worker: &PythonWorker) -> Result<Value> {
         worker.run(PythonOperation::Unparse, &tree(), call()).await
-    }
-
-    #[test]
-    fn worker_and_its_run_future_are_send() {
-        fn send<T: Send + Sync>(_: &T) {}
-        let worker = PythonWorker::default();
-        let payload = tree();
-        send(&worker);
-        let future = worker.run(PythonOperation::Unparse, &payload, call());
-        fn send_future<T: Send>(_: &T) {}
-        send_future(&future);
     }
 
     #[tokio::test]
@@ -704,7 +720,7 @@ mod tests {
                 PythonCall::new(&controller.signal()),
             )
             .await;
-        assert!(outcome.is_err_and(|error| error.is_cancelled()));
+        assert!(outcome.is_err_and(|error| matches!(error, Error::Cancelled { .. })));
         assert_eq!(worker.spawn_count(), 0);
     }
 

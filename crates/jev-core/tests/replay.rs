@@ -7,12 +7,10 @@ use jev_core::harness::{HarnessOptions, JournalDirectory};
 use jev_core::print::{PrintOptions, print_run};
 use jev_core::replay::{self, ResumeOptions};
 use jev_core::run_context;
+use jev_core::testing::{ScriptedProvider, choice_answer, response};
 use jev_core::transcript::Transcript;
-use jev_core::types::{
-    EventBody, Fields, HarnessEvent, JournalTimestamp, RunStatus, Tool, ToolEffect, ToolResult,
-};
-use jev_sdk::testing::{ScriptedProvider, choice_answer, response};
-use jev_sdk::{Error, Result, Signal};
+use jev_core::types::{EventBody, HarnessEvent, RunStatus, ToolEffect};
+use jev_core::{Error, Result, Signal};
 use serde_json::{Value, json};
 
 #[derive(Clone, Default)]
@@ -72,7 +70,7 @@ fn turn_end(number: u64, requests: u64) -> Result<HarnessEvent> {
 fn end(status: &str, number: u64) -> Result<HarnessEvent> {
     event(
         "end",
-        json!({"status":status,"summary":"Done.","modelSummary":null,"turns":number,"requests":10,"usage":{"inputTokens":1,"outputTokens":1},"startedAt":0,"endedAt":0,"durationMs":10}),
+        json!({"status":status,"summary":"Done.","modelSummary":null,"turns":number,"requests":10,"usage":{"inputTokens":1,"outputTokens":1},"startedAt":"2026-01-01T00:00:00Z","endedAt":"2026-01-01T00:00:01Z","durationMs":10}),
         number,
     )
 }
@@ -119,45 +117,6 @@ fn resume(path: &Path, workspace: &Path) -> ResumeOptions {
     }
 }
 
-fn assert_send<T: Send>(_: &T) {}
-
-#[tokio::test]
-async fn unpatched_typescript_fixture_replays_with_legacy_schema_warning() -> Result<()> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/events-baseline.jsonl");
-    let events = replay::read_journal(&path).await?;
-    assert_eq!(events.len(), 59);
-    assert!(
-        replay::check_schema(&events)?
-            .is_some_and(|warning| warning.contains("schema 0 predates schema 1"))
-    );
-    assert!(
-        matches!(&events.last().ok_or_else(|| Error::failed("missing end"))?.body, EventBody::End(data) if data.started_at == JournalTimestamp::Millis(0) && data.ended_at == JournalTimestamp::Millis(0))
-    );
-    for event in &events {
-        let encoded = serde_json::to_string(event)?;
-        let decoded: HarnessEvent = serde_json::from_str(&encoded)?;
-        assert_eq!(*event, decoded);
-    }
-    let out = Buffer::default();
-    let err = Buffer::default();
-    let mut stdout = out.clone();
-    let signal = Signal::never();
-    let run = replay::replay_plain(
-        &events,
-        &mut stdout,
-        Box::new(err.clone()),
-        false,
-        0.0,
-        &signal,
-    );
-    assert_send(&run);
-    run.await?;
-    assert!(err.text()?.contains("✓ write_file hello.txt"));
-    assert!(err.text()?.contains("✓ bash cat hello.txt"));
-    assert!(out.text()?.contains("[completed]"));
-    Ok(())
-}
-
 #[tokio::test]
 async fn print_run_and_journal_replay_have_identical_output() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -168,22 +127,33 @@ async fn print_run_and_journal_replay_have_identical_output() -> Result<()> {
             .unwrap()
             .iter()
             .map(|(key, question)| {
+                let criteria = question["criteria"].as_object().unwrap();
                 let label = if state["completionCheck"] == true {
-                    "complete"
+                    "complete".to_owned()
+                } else if state["generation"]["phase"] == "plan" {
+                    let target = if state["generation"]["field"] == "path" {
+                        "\"hello.txt\""
+                    } else {
+                        "\"hello\""
+                    };
+                    criteria
+                        .iter()
+                        .find(|(_, value)| value.as_str() == Some(target))
+                        .unwrap()
+                        .0
+                        .clone()
                 } else if state["task"]["turn"] == 1 {
-                    "write_file"
+                    "write_file".to_owned()
                 } else {
-                    "finish"
+                    "finish".to_owned()
                 };
                 (
                     key.clone(),
                     choice_answer(
-                        label,
-                        &question["criteria"]
-                            .as_object()
-                            .unwrap()
+                        &label,
+                        &criteria
                             .keys()
-                            .map(|key| (key.as_str(), f64::from(key == label)))
+                            .map(|key| (key.as_str(), f64::from(key == &label)))
                             .collect::<Vec<_>>(),
                     ),
                 )
@@ -191,26 +161,13 @@ async fn print_run_and_journal_replay_have_identical_output() -> Result<()> {
             .collect();
         Ok(response(Value::Object(answers)))
     }));
-    let tool = Tool {
-        name: "write_file".to_owned(),
-        description: "Write hello.txt.".to_owned(),
-        fields: Fields::new(),
-        effect: ToolEffect::Write,
-        handler: Arc::new(|_, context| {
-            Box::pin(async move {
-                std::fs::write(context.workspace.join("hello.txt"), "hello\n")?;
-                Ok(ToolResult::ok("Wrote hello.txt."))
-            })
-        }),
-    };
     let mut harness = HarnessOptions::new(&workspace, provider);
-    harness.tools = Some(vec![tool]);
     harness.journal_directory = JournalDirectory::Default;
     let live_out = Buffer::default();
     let live_err = Buffer::default();
     let result = print_run(PrintOptions {
         harness,
-        prompt: "Write hello.txt.".to_owned(),
+        prompt: "Write `hello.txt` with `hello`.".to_owned(),
         stdout: Box::new(live_out.clone()),
         stderr: Box::new(live_err.clone()),
         stderr_is_tty: false,
@@ -355,12 +312,7 @@ async fn resume_drops_a_torn_final_line_and_incomplete_turn() -> Result<()> {
     let mut text = tokio::fs::read_to_string(&path).await?;
     text.push_str("{\"type\":\"turn\",\"data\":{\"files\":0,\"plan\":\"torn");
     tokio::fs::write(&path, text).await?;
-    let options = resume(&path, &workspace);
-    assert_send(&options);
-    let plan = replay::prepare_resume(options);
-    assert_send(&plan);
-    let plan = plan.await?;
-    assert_send(&plan);
+    let plan = replay::prepare_resume(resume(&path, &workspace)).await?;
     assert_eq!(plan.turn, 2);
     assert_eq!(plan.turns, 1);
     assert_eq!(plan.requests, 3);

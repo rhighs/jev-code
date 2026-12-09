@@ -1,9 +1,9 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use jev_sdk::{Error, Result};
 use serde_json::Value;
 
+use crate::error::{Error, Result};
 use crate::pattern::Pattern;
 
 use super::{CheckResult, Checker, RunPythonOptions, RunPythonResult, run_python};
@@ -67,9 +67,12 @@ async fn file_io(workspace: &Path) -> Result<CheckResult> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
-    let mut options = RunPythonOptions::new(CHECK_TIMEOUT_MS);
-    options.stdin = Some(String::new());
-    let result = run_python(workspace, &["main.py"], options).await?;
+    let result = run_python(
+        workspace,
+        &["main.py"],
+        RunPythonOptions::new(CHECK_TIMEOUT_MS),
+    )
+    .await?;
     if result.code != Some(0) {
         return Ok(check(false, exit_reason(&result)));
     }
@@ -147,9 +150,12 @@ async fn multi_file(workspace: &Path) -> Result<CheckResult> {
             "main.py does not import a local module or package",
         ));
     }
-    let mut options = RunPythonOptions::new(CHECK_TIMEOUT_MS);
-    options.stdin = Some(String::new());
-    let result = run_python(workspace, &["main.py"], options).await?;
+    let result = run_python(
+        workspace,
+        &["main.py"],
+        RunPythonOptions::new(CHECK_TIMEOUT_MS),
+    )
+    .await?;
     if result.code != Some(0) {
         return Ok(check(false, exit_reason(&result)));
     }

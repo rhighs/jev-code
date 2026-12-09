@@ -1,9 +1,7 @@
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use futures_util::stream::{FuturesUnordered, StreamExt};
-use indexmap::IndexMap;
-use jev_sdk::{AbortController, Criteria, Error, Result};
 use oxc_allocator::Allocator;
 use oxc_parser::Parser;
 use oxc_span::SourceType;
@@ -12,11 +10,13 @@ use serde_json::{Value, json};
 use crate::ast_adapters::{AstAdapter, AstRegistry};
 use crate::bash_ast;
 use crate::decision_context;
-use crate::decisions::{self, Decisions, State, WaveQuestionSpec, WaveRequest};
+use crate::decisions::{Criteria, Decisions, State};
+use crate::error::{Error, Result};
 use crate::grid::{self, SyntaxIssue};
 use crate::pattern::Pattern;
 use crate::python_ast;
-use crate::run_context::{self, RunContext};
+use crate::run_context::RunContext;
+use crate::signal::AbortController;
 use crate::structured_text;
 use crate::text_plan;
 use crate::types::{self, Decoder, Field, FieldKind, Fields, TextChange, TextProgress, ToolArgs};
@@ -25,6 +25,8 @@ pub type NoteHook = Arc<dyn Fn(String) -> BoxFuture<'static, Result<()>> + Send 
 pub type TextHook = Arc<dyn Fn(TextUpdate) -> BoxFuture<'static, Result<()>> + Send + Sync>;
 
 static SCRIPT_PATH: Pattern = Pattern::new(r"\.[cm]?[jt]sx?$");
+static RAW_NUMBER: Pattern = Pattern::new(r"-?\d+(?:\.\d+)?");
+static NUMERIC_TEXT: Pattern = Pattern::new(r"^-?\d+(?:\.\d+)?$");
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextUpdate {
@@ -106,19 +108,6 @@ pub fn syntax_feedback(state: &State, field: &str, text: &str) -> Vec<SyntaxIssu
         }
         _ => Vec::new(),
     }
-}
-
-type FieldValues = Vec<(String, Value)>;
-
-static RAW_NUMBER: Pattern = Pattern::new(r"-?\d+(?:\.\d+)?");
-static NUMERIC_TEXT: Pattern = Pattern::new(r"^-?\d+(?:\.\d+)?$");
-static DEFAULT_ASTS: OnceLock<Arc<AstRegistry>> = OnceLock::new();
-
-fn registry(options: &GenerateOptions) -> &AstRegistry {
-    options
-        .ast_registry
-        .as_deref()
-        .unwrap_or_else(|| DEFAULT_ASTS.get_or_init(|| Arc::new(AstRegistry::default())))
 }
 
 #[must_use]
@@ -230,7 +219,14 @@ pub async fn generate_text(
     if field == "command" && !options.experimental_grid {
         return bash_ast::generate_bash_ast(decisions, state, field, options).await;
     }
-    let registry = registry(options);
+    let default_registry;
+    let registry = match options.ast_registry.as_deref() {
+        Some(registry) => registry,
+        None => {
+            default_registry = AstRegistry::default();
+            &default_registry
+        }
+    };
     if field == "files" && state.get("action").and_then(Value::as_str) == Some("write_files") {
         let adapter = registry
             .resolve(state)
@@ -346,12 +342,10 @@ pub async fn generate_text(
     }
 }
 
-fn field_input(state: &State, fields: &Fields, name: Option<&str>) -> Result<State> {
+fn field_input(state: &State, fields: &Fields, name: &str) -> Result<State> {
     let mut input = state.clone();
     input.insert("argumentFields".to_owned(), serde_json::to_value(fields)?);
-    if let Some(name) = name {
-        input.insert("field".to_owned(), json!(name));
-    }
+    input.insert("field".to_owned(), json!(name));
     Ok(input)
 }
 
@@ -363,7 +357,7 @@ fn fitted_field_input(
     criteria: &Criteria,
 ) -> Result<State> {
     let fit = decision_context::fit_decision_state(
-        &field_input(state, fields, Some(name))?,
+        &field_input(state, fields, name)?,
         &|candidate| decision_context::decision_choice_bytes(candidate, instruction, criteria),
         decision_context::MAX_DECISION_REQUEST_BYTES,
         &decision_context::DECISION_COMPACTION,
@@ -379,15 +373,6 @@ fn fitted_field_input(
     Ok(fit.state)
 }
 
-fn boolean_criteria() -> Criteria {
-    [
-        ("true".to_owned(), "Yes.".to_owned()),
-        ("false".to_owned(), "No.".to_owned()),
-    ]
-    .into_iter()
-    .collect()
-}
-
 async fn single_field(
     decisions: &Decisions,
     state: &State,
@@ -396,28 +381,8 @@ async fn single_field(
     field: &Field,
     options: &GenerateOptions,
     raw_numbers: &[f64],
-) -> Result<FieldValues> {
+) -> Result<(String, Value)> {
     let value = match &field.kind {
-        FieldKind::Boolean | FieldKind::Enum { .. } => {
-            let criteria = match &field.kind {
-                FieldKind::Enum { choices } => choices.clone(),
-                _ => boolean_criteria(),
-            };
-            let input = fitted_field_input(state, fields, name, &field.description, &criteria)?;
-            let choice = decisions
-                .choose_retry(
-                    &input,
-                    &field.description,
-                    &criteria,
-                    Some(decision_context::compact_retry_state),
-                )
-                .await?;
-            if matches!(field.kind, FieldKind::Boolean) {
-                json!(choice == "true")
-            } else {
-                json!(choice)
-            }
-        }
         FieldKind::Number { min, max, default } => {
             let mut numbers = Vec::new();
             for number in default
@@ -503,7 +468,7 @@ async fn single_field(
             allow_empty,
             max_bytes,
         } => {
-            let input = field_input(state, fields, Some(name))?;
+            let input = field_input(state, fields, name)?;
             let options = GenerateOptions {
                 max_bytes: max_bytes.unwrap_or(256_000),
                 allow_empty: allow_empty.unwrap_or(false),
@@ -512,91 +477,7 @@ async fn single_field(
             json!(generate_text(decisions, &input, name, &field.description, &options).await?)
         }
     };
-    Ok(vec![(name.to_owned(), value)])
-}
-
-async fn field_wave(
-    decisions: &Decisions,
-    state: &State,
-    fields: &Fields,
-    entries: &[(&String, &Field)],
-    options: &GenerateOptions,
-) -> Result<FieldValues> {
-    let questions: IndexMap<String, WaveQuestionSpec> = entries
-        .iter()
-        .map(|(name, field)| {
-            let criteria = match &field.kind {
-                FieldKind::Enum { choices } => choices.clone(),
-                _ => boolean_criteria(),
-            };
-            (
-                (*name).clone(),
-                WaveQuestionSpec {
-                    instruction: field.description.clone(),
-                    criteria,
-                    identity: types::DecisionIdentity {
-                        field: Some((*name).clone()),
-                        ..types::DecisionIdentity::default()
-                    },
-                    ..WaveQuestionSpec::default()
-                },
-            )
-        })
-        .collect();
-    let fit = decision_context::fit_decision_state(
-        &field_input(state, fields, None)?,
-        &|candidate| decisions::wave_request_bytes(candidate, &questions),
-        decision_context::MAX_DECISION_REQUEST_BYTES,
-        &decision_context::DECISION_COMPACTION,
-    );
-    if fit.over_budget {
-        let names = entries
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Err(Error::limit(format!(
-            "Field decision size failure: path=field, fields={names}, bytes={}, cap={}, trimmed keys={}; the request was not sent.",
-            fit.bytes,
-            fit.cap,
-            fit.trimmed_list()
-        )));
-    }
-    let note = options.note.clone();
-    let request = WaveRequest {
-        scope: run_context::attempt_scope("field", None, None, None),
-        retry_state: Some(decision_context::compact_retry_state),
-        on_skip: Some(Arc::new(move |question, detail| {
-            let note = note.clone();
-            Box::pin(async move {
-                if let Some(note) = note {
-                    note(format!("Wave question {question} was skipped after a provider rejection and asked singly ({detail}).")).await?;
-                }
-                Ok(())
-            })
-        })),
-        ..WaveRequest::default()
-    };
-    let answers = decisions
-        .choose_wave(&fit.state, &questions, &request)
-        .await?;
-    entries
-        .iter()
-        .map(|(name, field)| {
-            let choice = &answers
-                .get(*name)
-                .ok_or_else(|| Error::failed(format!("Missing field wave answer: {name}")))?
-                .choice;
-            Ok((
-                (*name).clone(),
-                if matches!(field.kind, FieldKind::Boolean) {
-                    json!(choice == "true")
-                } else {
-                    json!(choice)
-                },
-            ))
-        })
-        .collect()
+    Ok((name.to_owned(), value))
 }
 
 pub async fn generate_arguments(
@@ -614,39 +495,26 @@ pub async fn generate_arguments(
         .take(100)
         .filter_map(|number| number.parse::<f64>().ok())
         .collect::<Vec<_>>();
-    let wave_fields = fields
-        .iter()
-        .filter(|(_, field)| matches!(field.kind, FieldKind::Boolean | FieldKind::Enum { .. }))
-        .collect::<Vec<_>>();
-    let wave = wave_fields.len() >= 2;
-    let mut tasks: FuturesUnordered<BoxFuture<'_, Result<FieldValues>>> = FuturesUnordered::new();
-    if wave {
-        tasks.push(Box::pin(field_wave(
+    let mut tasks: FuturesUnordered<BoxFuture<'_, Result<(String, Value)>>> =
+        FuturesUnordered::new();
+    for (name, field) in fields {
+        tasks.push(Box::pin(single_field(
             &scoped,
             state,
             fields,
-            &wave_fields,
+            name,
+            field,
             options,
+            &raw_numbers,
         )));
-    }
-    for (name, field) in fields {
-        if !wave || !matches!(field.kind, FieldKind::Boolean | FieldKind::Enum { .. }) {
-            tasks.push(Box::pin(single_field(
-                &scoped,
-                state,
-                fields,
-                name,
-                field,
-                options,
-                &raw_numbers,
-            )));
-        }
     }
     let mut args = ToolArgs::new();
     let mut failure = None;
     while let Some(outcome) = tasks.next().await {
         match outcome {
-            Ok(values) => args.extend(values),
+            Ok((name, value)) => {
+                args.insert(name, value);
+            }
             Err(error) if failure.is_none() => {
                 controller.abort(error.to_string());
                 failure = Some(error);
@@ -657,11 +525,19 @@ pub async fn generate_arguments(
     if let Some(failure) = failure {
         return Err(failure);
     }
-    let routed = registry(options).resolve(&State::from_iter([(
+    let default_registry;
+    let registry = match options.ast_registry.as_deref() {
+        Some(registry) => registry,
+        None => {
+            default_registry = AstRegistry::default();
+            &default_registry
+        }
+    };
+    let routed = registry.resolve(&State::from_iter([(
         "argumentsSoFar".to_owned(),
         json!(args),
     )]));
-    let initial = registry(options).resolve(state);
+    let initial = registry.resolve(state);
     if let Some(content) = args.get("content").and_then(Value::as_str)
         && let Some(field) = fields.get("content")
         && let FieldKind::String {
@@ -693,22 +569,4 @@ pub async fn generate_arguments(
         }
     }
     Ok(args)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fragments_are_individually_bounded_and_keep_whitespace() {
-        assert!(fragments_from(&[]).is_empty());
-        let fragments = fragments_from(&[
-            "\t a\r\n".to_owned(),
-            "x".repeat(9000),
-            "\u{1f30d}".repeat(5000),
-        ]);
-        assert_eq!(fragments[0], "\t a\r\n");
-        assert_eq!(fragments[1].len(), 8000);
-        assert_eq!(fragments[2].encode_utf16().count(), 8000);
-    }
 }

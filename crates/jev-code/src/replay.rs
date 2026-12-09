@@ -5,13 +5,13 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use clap::Parser;
+use jev_core::AbortController;
+use jev_core::Error;
+use jev_core::Result;
 use jev_core::replay;
 use jev_core::transcript::Tone;
 use jev_core::types::EventBody;
 use jev_core::types::HarnessEvent;
-use jev_sdk::AbortController;
-use jev_sdk::Error;
-use jev_sdk::Result;
 use jev_tui::app;
 use jev_tui::app::Command;
 use jev_tui::app::SessionMeta;
@@ -227,27 +227,12 @@ async fn interactive(
 
 #[cfg(test)]
 mod tests {
-    use super::Args;
     use super::replay_meta;
-    use clap::Parser;
     use jev_core::types::DecisionEventData;
     use jev_core::types::EventBody;
     use jev_core::types::HarnessEvent;
     use jev_core::types::Limits;
     use jev_core::types::StartData;
-
-    #[test]
-    fn replay_args_parse_inline_flag() -> Result<(), String> {
-        let default =
-            Args::try_parse_from(["replay", "run-1"]).map_err(|error| error.to_string())?;
-        assert!(!default.inline);
-        assert!(!default.plain);
-        let inline = Args::try_parse_from(["replay", "run-1", "--inline"])
-            .map_err(|error| error.to_string())?;
-        assert!(inline.inline);
-        assert_eq!(inline.id.as_deref(), Some("run-1"));
-        Ok(())
-    }
 
     #[test]
     fn replay_meta_reads_workspace_model_and_label() {

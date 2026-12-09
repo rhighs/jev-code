@@ -3,11 +3,12 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use jev_sdk::{Error, Signal};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 use crate::env;
+use crate::error::{Error, Result};
+use crate::signal::Signal;
 
 const MAX_STDERR_BYTES: usize = 8000;
 
@@ -130,14 +131,14 @@ pub async fn run_tool(
     outcome
 }
 
-pub fn temp_dir(prefix: &str) -> jev_sdk::Result<tempfile::TempDir> {
+pub fn temp_dir(prefix: &str) -> Result<tempfile::TempDir> {
     tempfile::Builder::new()
         .prefix(prefix)
         .tempdir()
         .map_err(|error| Error::failed(error.to_string()))
 }
 
-pub async fn write_file(path: impl AsRef<Path>, content: &str) -> jev_sdk::Result<()> {
+pub async fn write_file(path: impl AsRef<Path>, content: &str) -> Result<()> {
     tokio::fs::write(path, content)
         .await
         .map_err(|error| Error::failed(error.to_string()))
@@ -145,7 +146,11 @@ pub async fn write_file(path: impl AsRef<Path>, content: &str) -> jev_sdk::Resul
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::time::Duration;
+
+    use super::{MAX_STDERR_BYTES, ToolRun, run_tool};
+    use crate::error::Error;
+    use crate::signal::Signal;
 
     #[tokio::test]
     async fn reports_failure_with_bounded_stderr() {
@@ -257,6 +262,6 @@ mod tests {
         .await
         .unwrap_err()
         .into();
-        assert!(error.is_cancelled());
+        assert!(matches!(error, Error::Cancelled { .. }));
     }
 }

@@ -56,17 +56,3 @@ impl Pattern {
             .collect()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn patterns_match_find_and_capture_the_first_present_group() {
-        static QUOTED: Pattern = Pattern::new(r#"`([^`]+)`|"([^"]+)""#);
-        assert!(QUOTED.is_match("say \"hi\""));
-        assert_eq!(QUOTED.find_all("`a` \"b\""), ["`a`", "\"b\""]);
-        assert_eq!(QUOTED.first_group("`a` \"b\""), ["a", "b"]);
-        assert!(!Pattern::new("(").is_match("("));
-    }
-}

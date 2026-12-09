@@ -8,23 +8,31 @@ repository.workspace = true
 description = "The jev-code agent loop, tools, language generation and run journals."
 publish = false
 
+[features]
+test-util = []
+
 [dependencies]
 crossterm = "0.29"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.4"
 indexmap = { version = "2", features = ["serde"] }
-jev-sdk = { path = "../jev-sdk" }
 oxc_allocator = "0.133"
 oxc_parser = "0.133"
 oxc_span = "0.133"
 regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rustix = { version = "1", features = ["process"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tempfile = "3"
 time = "0.3"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "process", "rt", "sync", "time"] }
-unicode-width = "0.2"
+webpki-roots = "1"
+
+[dev-dependencies]
+jev-core = { path = ".", features = ["test-util"] }
+tokio = { version = "1", features = ["net", "rt-multi-thread"] }
 
 [lints]
 workspace = true

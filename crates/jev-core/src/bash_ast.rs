@@ -1,17 +1,18 @@
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use indexmap::{IndexMap, IndexSet};
-use jev_sdk::tree::{self, Children, Production, Slot, TreeOptions, TreeOutcome};
-use jev_sdk::{Criteria, Error, Result, Signal};
+use futures_util::future::BoxFuture;
+use indexmap::IndexSet;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::decisions::{Decisions, State, json_bytes};
+use crate::client;
+use crate::decisions::{Criteria, Decisions, State, json_bytes};
+use crate::error::{Error, Result};
 use crate::generation::{GenerateOptions, TextUpdate};
-use crate::grid::{MAX_GRID_REQUEST_BYTES, choice_question, compact_context, grid_cursor};
+use crate::grid::{MAX_GRID_REQUEST_BYTES, compact_context, grid_cursor};
 use crate::lang::toolchain::{self, ToolRun};
 use crate::pattern::Pattern;
+use crate::signal::Signal;
 use crate::types::{AstProgress, Decoder, TextChange, TextProgress};
 
 static FILES: Pattern =
@@ -65,13 +66,13 @@ impl RedirectOperator {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Redirect {
     pub operator: RedirectOperator,
     pub path: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum BashAst {
     Command {
@@ -105,7 +106,7 @@ fn binary(operator: BinaryOperator, left: BashAst, right: BashAst) -> BashAst {
     }
 }
 
-fn quote(value: &str) -> String {
+pub(crate) fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
@@ -185,154 +186,22 @@ fn rightmost(tree: &mut BashAst) -> Result<(&mut Vec<String>, &mut Vec<Redirect>
     }
 }
 
-enum Connector {
-    End,
-    Binary(BinaryOperator, BashAst),
-    Redirect(Redirect, Box<Connector>),
-}
-
-impl Connector {
-    fn apply(self, mut left: BashAst) -> Result<BashAst> {
-        match self {
-            Self::End => Ok(left),
-            Self::Binary(operator, right) => Ok(binary(operator, left, right)),
-            Self::Redirect(redirect, next) => {
-                rightmost(&mut left)?.1.push(redirect);
-                next.apply(left)
-            }
-        }
-    }
-}
-
-enum Part {
-    Ast(BashAst),
-    Arguments(Vec<String>, Connector),
-    Connector(Connector),
-}
-
-fn children(slot: Slot<Part>) -> Children<Part> {
-    IndexMap::from([("next".into(), slot)])
-}
-
-fn take(mut children: IndexMap<String, Part>) -> Result<Part> {
-    children
-        .shift_remove("next")
-        .ok_or_else(|| Error::failed("Missing Bash tree child."))
-}
-
-fn ast(value: Part) -> Result<BashAst> {
-    match value {
-        Part::Ast(value) => Ok(value),
-        _ => Err(Error::failed("Expected a Bash command tree.")),
-    }
-}
-
-fn connect(value: Part) -> Result<Connector> {
-    match value {
-        Part::Connector(value) => Ok(value),
-        _ => Err(Error::failed("Expected a Bash connector.")),
-    }
-}
-
-struct Spec {
-    semantic: String,
-    criteria: Criteria,
-    tokens: Vec<String>,
-}
-
-#[derive(Clone)]
-struct Request {
-    input: State,
-    instruction: String,
-}
-
-struct Progress {
-    step: usize,
-    preview: Option<BashAst>,
-    pending: Option<BinaryOperator>,
-    specs: IndexMap<String, Spec>,
-    requests: IndexMap<String, Request>,
-    observed: State,
-}
-
-struct Builder {
-    decisions: Decisions,
+struct Builder<'a> {
+    decisions: &'a Decisions,
     context: State,
-    field: String,
-    options: GenerateOptions,
+    field: &'a str,
+    options: &'a GenerateOptions,
     programs: Vec<String>,
     arguments: Vec<String>,
     paths: Vec<String>,
-    progress: Mutex<Progress>,
+    step: usize,
+    preview: Option<BashAst>,
+    pending: Option<BinaryOperator>,
 }
 
-impl Builder {
-    fn progress(&self) -> MutexGuard<'_, Progress> {
-        self.progress.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn register(
-        &self,
-        id: String,
-        semantic: &str,
-        description: String,
-        tokens: Vec<String>,
-        productions: Vec<Production<Part>>,
-    ) -> Slot<Part> {
-        let criteria = productions
-            .iter()
-            .map(|production| (production.id.clone(), production.description.clone()))
-            .collect();
-        self.progress().specs.insert(
-            id.clone(),
-            Spec {
-                semantic: semantic.into(),
-                criteria,
-                tokens,
-            },
-        );
-        Slot {
-            id,
-            description,
-            productions,
-        }
-    }
-
-    fn request(&self, id: &str) -> Result<Request> {
-        let mut progress = self.progress();
-        if let Some(request) = progress.requests.get(id) {
-            return Ok(request.clone());
-        }
-        progress.step += 1;
-        if progress.step > self.options.max_steps.min(96) {
-            return Err(Error::limit("Bash AST production budget exhausted."));
-        }
-        self.decisions.throw_if_aborted()?;
-        let spec = progress.specs.get(id).ok_or_else(|| {
-            Error::failed(format!("Missing Bash tree selection metadata for {id}."))
-        })?;
-        let mut input = self.context.clone();
-        input.insert("generation".into(), json!({"field": self.field, "phase": "bash_ast", "slot": spec.semantic, "partialAst": progress.preview, "tokens": spec.tokens}));
-        let instruction = format!(
-            "Choose a valid Bash AST production for {}. Follow the objective, use real files and the shortest correct command. Arguments are literal words rendered with shell quoting. Finish when the command is complete.",
-            spec.semantic
-        );
-        if json_bytes(
-            &json!({"state": input, "questions": {"selection": choice_question(&instruction, &spec.criteria)}}),
-        ) > MAX_GRID_REQUEST_BYTES
-        {
-            return Err(Error::limit(
-                "Bash AST decision exceeds the request budget.",
-            ));
-        }
-        progress.observed.clone_from(&input);
-        let request = Request { input, instruction };
-        progress.requests.insert(id.into(), request.clone());
-        Ok(request)
-    }
-
+impl Builder<'_> {
     async fn emit(&self, value: String, done: bool, ast: Option<AstProgress>) -> Result<()> {
-        let step = u64::try_from(self.progress().step).unwrap_or(u64::MAX);
+        let step = u64::try_from(self.step).unwrap_or(u64::MAX);
         let progress = TextProgress {
             decoder: Decoder::Ast,
             step,
@@ -343,7 +212,7 @@ impl Builder {
         };
         self.options
             .emit(TextUpdate {
-                field: self.field.clone(),
+                field: self.field.to_owned(),
                 change: Some(TextChange::Replace {
                     replace: value.clone(),
                 }),
@@ -354,367 +223,226 @@ impl Builder {
             .await
     }
 
-    async fn selected(&self, id: &str, production: &str) -> Result<()> {
-        self.request(id)?;
-        let (preview, slot) = {
-            let progress = self.progress();
-            let preview = progress
-                .preview
-                .as_ref()
-                .map(render_bash_ast)
-                .transpose()?
-                .unwrap_or_default();
-            let slot = progress
-                .specs
-                .get(id)
-                .ok_or_else(|| Error::failed("Missing Bash tree selection metadata."))?
-                .semantic
-                .clone();
-            (preview, slot)
+    async fn pick(&mut self, slot: &str, tokens: &[String], criteria: &Criteria) -> Result<String> {
+        self.step += 1;
+        if self.step > self.options.max_steps.min(96) {
+            return Err(Error::limit("Bash AST production budget exhausted."));
+        }
+        self.decisions.throw_if_aborted()?;
+        let mut input = self.context.clone();
+        input.insert(
+            "generation".into(),
+            json!({
+                "field": self.field,
+                "phase": "bash_ast",
+                "slot": slot,
+                "partialAst": self.preview,
+                "tokens": tokens,
+            }),
+        );
+        let instruction = format!(
+            "Choose a valid Bash AST production for {slot}. Follow the objective, use real files and the shortest correct command. Arguments are literal words rendered with shell quoting. Finish when the command is complete."
+        );
+        if json_bytes(&json!({
+            "state": input,
+            "questions": { "selection": client::choice_question(&instruction, criteria) }
+        })) > MAX_GRID_REQUEST_BYTES
+        {
+            return Err(Error::limit(
+                "Bash AST decision exceeds the request budget.",
+            ));
+        }
+        let production = if criteria.len() == 1 {
+            criteria
+                .keys()
+                .next()
+                .cloned()
+                .ok_or_else(|| Error::failed("Missing Bash AST production."))?
+        } else {
+            self.decisions
+                .choose(&input, &instruction, criteria)
+                .await?
         };
+        let preview = self
+            .preview
+            .as_ref()
+            .map(render_bash_ast)
+            .transpose()?
+            .unwrap_or_default();
         self.emit(
             preview,
             false,
             Some(AstProgress {
-                slot,
-                production: production.into(),
+                slot: slot.to_owned(),
+                production: production.clone(),
                 ..AstProgress::default()
             }),
         )
         .await?;
-        self.progress().requests.shift_remove(id);
-        Ok(())
+        Ok(production)
     }
 
-    fn command(self: &Arc<Self>, index: usize, next_connector: Option<usize>) -> Slot<Part> {
-        let id = format!("bash-program-{index}");
-        let productions = self
-            .programs
-            .iter()
-            .enumerate()
-            .map(|(i, program)| {
-                let builder = Arc::clone(self);
-                let id = id.clone();
-                let program = program.clone();
-                let assembled_program = program.clone();
-                tree::branch(
-                    format!("word_{i}"),
-                    program.clone(),
-                    move || async move {
-                        builder.selected(&id, &format!("word_{i}")).await?;
-                        let current = command(&program, Vec::new());
-                        {
-                            let mut progress = builder.progress();
-                            let pending = progress.pending.take();
-                            progress.preview = Some(match (progress.preview.take(), pending) {
-                                (Some(left), Some(operator)) => binary(operator, left, current),
-                                _ => current,
-                            });
-                        }
-                        Ok(children(builder.arguments(
-                            index,
-                            program,
-                            Vec::new(),
-                            0,
-                            next_connector,
-                        )))
-                    },
-                    {
-                        let program = assembled_program;
-                        move |values| async move {
-                            let Part::Arguments(args, connector) = take(values)? else {
-                                return Err(Error::failed("Expected Bash arguments."));
-                            };
-                            Ok(Part::Ast(connector.apply(command(program, args))?))
-                        }
-                    },
-                )
-            })
-            .collect();
-        self.register(
-            id,
-            "program",
-            "the executable program for a Bash command".into(),
-            self.programs.clone(),
-            productions,
-        )
+    async fn build_root(&mut self, plans: Vec<BashAst>) -> Result<BashAst> {
+        let mut criteria = Criteria::new();
+        criteria.insert(
+            "compose".into(),
+            "Compose a new command tree from program, argument, redirect and operator productions."
+                .into(),
+        );
+        let plans: Vec<BashAst> = plans.into_iter().take(200).collect();
+        for (i, plan) in plans.iter().enumerate() {
+            criteria.insert(format!("plan_{i}"), render_bash_ast(plan)?);
+        }
+        let chosen = self.pick("plan", &[], &criteria).await?;
+        if chosen == "compose" {
+            return self.build_command(0).await;
+        }
+        let index = chosen
+            .strip_prefix("plan_")
+            .and_then(|raw| raw.parse::<usize>().ok())
+            .ok_or_else(|| Error::invalid(format!("Unavailable Bash plan: {chosen}")))?;
+        let plan = plans
+            .into_iter()
+            .nth(index)
+            .ok_or_else(|| Error::invalid(format!("Unavailable Bash plan: {chosen}")))?;
+        self.preview = Some(plan.clone());
+        Ok(plan)
     }
 
-    fn arguments(
-        self: &Arc<Self>,
-        index: usize,
-        program: String,
-        args: Vec<String>,
-        count: usize,
-        next_connector: Option<usize>,
-    ) -> Slot<Part> {
-        let id = format!("bash-argument-{index}-{count}");
-        let mut productions = self
-            .arguments
-            .iter()
-            .enumerate()
-            .filter(|(_, value)| !args.contains(value))
-            .map(|(i, value)| {
-                let builder = Arc::clone(self);
-                let id = id.clone();
-                let production = format!("word_{i}");
-                let description = json!(value).to_string();
+    fn build_command(&mut self, connector: usize) -> BoxFuture<'_, Result<BashAst>> {
+        Box::pin(async move {
+            let criteria: Criteria = self
+                .programs
+                .iter()
+                .enumerate()
+                .map(|(i, program)| (format!("word_{i}"), program.clone()))
+                .collect();
+            let tokens = self.programs.clone();
+            let chosen = self.pick("program", &tokens, &criteria).await?;
+            let program = criteria
+                .get(&chosen)
+                .cloned()
+                .ok_or_else(|| Error::invalid(format!("Unavailable Bash program: {chosen}")))?;
+            let current = command(&program, Vec::new());
+            let pending = self.pending.take();
+            self.preview = Some(match (self.preview.take(), pending) {
+                (Some(left), Some(operator)) => binary(operator, left, current),
+                _ => current,
+            });
+            let mut args: Vec<String> = Vec::new();
+            let arg_tokens = self.arguments.clone();
+            for count in 0..=15 {
+                let mut arg_criteria: Criteria = self
+                    .arguments
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, value)| !args.contains(value))
+                    .map(|(i, value)| (format!("word_{i}"), json!(value).to_string()))
+                    .collect();
+                arg_criteria.insert("END".into(), "No more arguments are needed.".into());
+                let chosen = self.pick("argument", &arg_tokens, &arg_criteria).await?;
+                if chosen == "END" {
+                    break;
+                }
                 if count == 15 {
-                    return tree::complete(production.clone(), description, move || async move {
-                        builder.selected(&id, &production).await?;
-                        Err(Error::limit("Bash AST argument budget exhausted."))
-                    });
+                    return Err(Error::limit("Bash AST argument budget exhausted."));
                 }
-                let value = value.clone();
-                let program = program.clone();
-                let mut args = args.clone();
-                tree::branch(
-                    production.clone(),
-                    description,
-                    move || async move {
-                        builder.selected(&id, &production).await?;
-                        {
-                            let mut progress = builder.progress();
-                            let preview = progress
-                                .preview
-                                .as_mut()
-                                .ok_or_else(|| Error::failed("Missing Bash command preview."))?;
-                            rightmost(preview)?.0.push(value.clone());
-                        }
-                        args.push(value);
-                        Ok(children(builder.arguments(
-                            index,
-                            program,
-                            args,
-                            count + 1,
-                            next_connector,
-                        )))
-                    },
-                    |values| async move { take(values) },
-                )
-            })
-            .collect::<Vec<_>>();
-        let builder = Arc::clone(self);
-        let selected_id = id.clone();
-        let end = if let Some(next) = next_connector {
-            tree::branch(
-                "END",
-                "No more arguments are needed.",
-                move || async move {
-                    builder.selected(&selected_id, "END").await?;
-                    Ok(children(builder.connector(next)))
-                },
-                move |values| async move { Ok(Part::Arguments(args, connect(take(values)?)?)) },
-            )
-        } else {
-            tree::complete("END", "No more arguments are needed.", move || async move {
-                builder.selected(&selected_id, "END").await?;
-                Ok(Part::Arguments(args, Connector::End))
-            })
-        };
-        productions.push(end);
-        self.register(
-            id,
-            "argument",
-            format!("the next argument for {program}"),
-            self.arguments.clone(),
-            productions,
-        )
+                let index = chosen
+                    .strip_prefix("word_")
+                    .and_then(|raw| raw.parse::<usize>().ok())
+                    .ok_or_else(|| {
+                        Error::invalid(format!("Unavailable Bash argument: {chosen}"))
+                    })?;
+                let value = self.arguments.get(index).cloned().ok_or_else(|| {
+                    Error::invalid(format!("Unavailable Bash argument: {chosen}"))
+                })?;
+                let preview = self
+                    .preview
+                    .as_mut()
+                    .ok_or_else(|| Error::failed("Missing Bash command preview."))?;
+                rightmost(preview)?.0.push(value.clone());
+                args.push(value);
+            }
+            let cmd = command(program, args);
+            self.build_connector(connector, cmd).await
+        })
     }
 
-    fn redirect(self: &Arc<Self>, count: usize, operator: RedirectOperator) -> Slot<Part> {
-        let id = format!("bash-redirect-path-{count}");
-        let productions = self
-            .paths
-            .iter()
-            .enumerate()
-            .map(|(i, path)| {
-                let builder = Arc::clone(self);
-                let id = id.clone();
-                let redirect = Redirect {
-                    operator,
-                    path: path.clone(),
-                };
-                let assembled = redirect.clone();
-                let production = format!("word_{i}");
-                if count == 7 {
-                    return tree::complete(production.clone(), path.clone(), move || async move {
-                        builder.selected(&id, &production).await?;
-                        let mut progress = builder.progress();
-                        let preview = progress
-                            .preview
-                            .as_mut()
-                            .ok_or_else(|| Error::failed("Missing Bash command preview."))?;
-                        rightmost(preview)?.1.push(redirect);
-                        Ok(Part::Connector(Connector::Redirect(
-                            assembled,
-                            Box::new(Connector::End),
-                        )))
-                    });
-                }
-                tree::branch(
-                    production.clone(),
-                    path.clone(),
-                    move || async move {
-                        builder.selected(&id, &production).await?;
-                        {
-                            let mut progress = builder.progress();
-                            let preview = progress
-                                .preview
-                                .as_mut()
-                                .ok_or_else(|| Error::failed("Missing Bash command preview."))?;
-                            rightmost(preview)?.1.push(redirect);
-                        }
-                        Ok(children(builder.connector(count + 1)))
-                    },
-                    move |values| async move {
-                        Ok(Part::Connector(Connector::Redirect(
-                            assembled,
-                            Box::new(connect(take(values)?)?),
-                        )))
-                    },
-                )
-            })
-            .collect();
-        self.register(
-            id,
-            "redirect_path",
-            "the redirect path".into(),
-            self.paths.clone(),
-            productions,
-        )
-    }
-
-    fn connector(self: &Arc<Self>, count: usize) -> Slot<Part> {
-        let id = format!("bash-connector-{count}");
-        let builder = Arc::clone(self);
-        let selected_id = id.clone();
-        let mut productions = vec![tree::complete(
-            "END",
-            "Complete command tree.",
-            move || async move {
-                builder.selected(&selected_id, "END").await?;
-                Ok(Part::Connector(Connector::End))
-            },
-        )];
-        for (production, description, operator) in [
-            (
-                "pipe",
-                "Pipe stdout into another command.",
-                BinaryOperator::Pipe,
-            ),
-            (
-                "and",
-                "Run another command only on success (&&).",
-                BinaryOperator::And,
-            ),
-            (
-                "or",
-                "Run another command only on failure (||).",
-                BinaryOperator::Or,
-            ),
-            (
-                "sequence",
-                "Run another command (;).",
-                BinaryOperator::Sequence,
-            ),
-        ] {
-            let builder = Arc::clone(self);
-            let id = id.clone();
-            productions.push(tree::branch(
-                production,
-                description,
-                move || async move {
-                    builder.selected(&id, production).await?;
-                    builder.progress().pending = Some(operator);
-                    Ok(children(builder.command(
-                        count + 1,
-                        if count == 7 { None } else { Some(count + 1) },
-                    )))
-                },
-                move |values| async move {
-                    let right = ast(take(values)?)?;
+    fn build_connector(
+        &mut self,
+        count: usize,
+        mut left: BashAst,
+    ) -> BoxFuture<'_, Result<BashAst>> {
+        Box::pin(async move {
+            let criteria = Criteria::from([
+                ("END".into(), "Complete command tree.".into()),
+                ("pipe".into(), "Pipe stdout into another command.".into()),
+                (
+                    "and".into(),
+                    "Run another command only on success (&&).".into(),
+                ),
+                (
+                    "or".into(),
+                    "Run another command only on failure (||).".into(),
+                ),
+                ("sequence".into(), "Run another command (;).".into()),
+                ("output".into(), "Redirect stdout to a file (>).".into()),
+                ("append".into(), "Append stdout to a file (>>).".into()),
+                ("input".into(), "Read stdin from a file (<).".into()),
+            ]);
+            let chosen = self.pick("connector", &[], &criteria).await?;
+            match chosen.as_str() {
+                "END" => Ok(left),
+                "pipe" | "and" | "or" | "sequence" => {
                     if count == 7 {
                         return Err(Error::limit("Bash AST connector budget exhausted."));
                     }
-                    Ok(Part::Connector(Connector::Binary(operator, right)))
-                },
-            ));
-        }
-        for (production, description, operator) in [
-            (
-                "output",
-                "Redirect stdout to a file (>).",
-                RedirectOperator::Output,
-            ),
-            (
-                "append",
-                "Append stdout to a file (>>).",
-                RedirectOperator::Append,
-            ),
-            (
-                "input",
-                "Read stdin from a file (<).",
-                RedirectOperator::Input,
-            ),
-        ] {
-            let builder = Arc::clone(self);
-            let id = id.clone();
-            productions.push(tree::branch(
-                production,
-                description,
-                move || async move {
-                    builder.selected(&id, production).await?;
-                    Ok(children(builder.redirect(count, operator)))
-                },
-                move |values| async move {
-                    let value = take(values)?;
+                    let operator = match chosen.as_str() {
+                        "pipe" => BinaryOperator::Pipe,
+                        "and" => BinaryOperator::And,
+                        "or" => BinaryOperator::Or,
+                        _ => BinaryOperator::Sequence,
+                    };
+                    self.pending = Some(operator);
+                    let right = self.build_command(count + 1).await?;
+                    Ok(binary(operator, left, right))
+                }
+                "output" | "append" | "input" => {
                     if count == 7 {
                         return Err(Error::limit("Bash AST connector budget exhausted."));
                     }
-                    Ok(value)
-                },
-            ));
-        }
-        self.register(
-            id,
-            "connector",
-            "the next Bash connector or redirect".into(),
-            Vec::new(),
-            productions,
-        )
-    }
-
-    fn root(self: &Arc<Self>, plans: Vec<BashAst>) -> Result<Slot<Part>> {
-        let builder = Arc::clone(self);
-        let mut productions = vec![tree::branch(
-            "compose",
-            "Compose a new command tree from program, argument, redirect and operator productions.",
-            move || async move {
-                builder.selected("bash-plan", "compose").await?;
-                Ok(children(builder.command(0, Some(0))))
-            },
-            |values| async move { take(values) },
-        )];
-        for (i, plan) in plans.into_iter().take(200).enumerate() {
-            let builder = Arc::clone(self);
-            productions.push(tree::complete(
-                format!("plan_{i}"),
-                render_bash_ast(&plan)?,
-                move || async move {
-                    builder.selected("bash-plan", &format!("plan_{i}")).await?;
-                    builder.progress().preview = Some(plan.clone());
-                    Ok(Part::Ast(plan))
-                },
-            ));
-        }
-        Ok(self.register(
-            "bash-plan".into(),
-            "plan",
-            "the root Bash command plan".into(),
-            Vec::new(),
-            productions,
-        ))
+                    let operator = match chosen.as_str() {
+                        "output" => RedirectOperator::Output,
+                        "append" => RedirectOperator::Append,
+                        _ => RedirectOperator::Input,
+                    };
+                    let path_criteria: Criteria = self
+                        .paths
+                        .iter()
+                        .enumerate()
+                        .map(|(i, path)| (format!("word_{i}"), path.clone()))
+                        .collect();
+                    let path_tokens = self.paths.clone();
+                    let chosen = self
+                        .pick("redirect_path", &path_tokens, &path_criteria)
+                        .await?;
+                    let path = path_criteria.get(&chosen).cloned().ok_or_else(|| {
+                        Error::invalid(format!("Unavailable redirect path: {chosen}"))
+                    })?;
+                    let redirect = Redirect { operator, path };
+                    let preview = self
+                        .preview
+                        .as_mut()
+                        .ok_or_else(|| Error::failed("Missing Bash command preview."))?;
+                    rightmost(preview)?.1.push(redirect.clone());
+                    rightmost(&mut left)?.1.push(redirect);
+                    self.build_connector(count + 1, left).await
+                }
+                _ => Err(Error::invalid(format!(
+                    "Unavailable Bash connector: {chosen}"
+                ))),
+            }
+        })
     }
 }
 
@@ -878,46 +606,21 @@ pub async fn generate_bash_ast(
         .collect::<IndexSet<_>>()
         .into_iter()
         .collect();
-    let builder = Arc::new(Builder {
-        decisions: decisions.clone(),
+    let mut builder = Builder {
+        decisions,
         context: compact_context(state),
-        field: field.into(),
-        options: options.clone(),
+        field,
+        options,
         programs,
         arguments,
         paths,
-        progress: Mutex::new(Progress {
-            step: 0,
-            preview: None,
-            pending: None,
-            specs: IndexMap::new(),
-            requests: IndexMap::new(),
-            observed: state.clone(),
-        }),
-    });
-    let observed = Arc::clone(&builder);
-    let session = decisions.public_session(Arc::new(move || observed.progress().observed.clone()));
-    let state_hook = Arc::clone(&builder);
-    let instruction_hook = Arc::clone(&builder);
-    let outcome = tree::run_tree(
-        builder.root(plans)?,
-        &session,
-        TreeOptions {
-            state: Some(Arc::new(move |id, _| Ok(state_hook.request(id)?.input))),
-            instructions: Some(Arc::new(move |id, _| {
-                Ok(instruction_hook.request(id)?.instruction)
-            })),
-            ..TreeOptions::default()
-        },
-    )
-    .await;
-    decisions.throw_if_aborted()?;
-    let value = match outcome {
-        TreeOutcome::Completed(value) => value,
-        TreeOutcome::Invalid(detail) => return Err(Error::failed(detail)),
-        TreeOutcome::Failed(error) => return Err(error),
+        step: 0,
+        preview: None,
+        pending: None,
     };
-    let source = render_bash_ast(&ast(value)?)?;
+    let tree = builder.build_root(plans).await?;
+    decisions.throw_if_aborted()?;
+    let source = render_bash_ast(&tree)?;
     if source.len() > options.max_bytes {
         return Err(Error::limit("Bash AST exceeds its source byte budget."));
     }

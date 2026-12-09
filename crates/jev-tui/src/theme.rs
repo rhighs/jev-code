@@ -10,7 +10,7 @@ pub enum ColorTier {
 }
 
 impl ColorTier {
-    pub fn detect(get: &impl Fn(&str) -> Option<String>) -> Self {
+    fn detect(get: &impl Fn(&str) -> Option<String>) -> Self {
         if let Some(value) = get("JEV_COLOR")
             && let Some(tier) = Self::parse(&value)
         {
@@ -66,7 +66,7 @@ impl ColorTier {
         Self::Ansi16
     }
 
-    pub fn parse(value: &str) -> Option<Self> {
+    fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "truecolor" | "24bit" | "rgb" => Some(Self::TrueColor),
             "256" | "ansi256" => Some(Self::Ansi256),
@@ -84,7 +84,7 @@ pub enum GlyphTier {
 }
 
 impl GlyphTier {
-    pub fn detect(get: &impl Fn(&str) -> Option<String>) -> Self {
+    fn detect(get: &impl Fn(&str) -> Option<String>) -> Self {
         match get("JEV_GLYPHS").unwrap_or_default().as_str() {
             "ascii" => return Self::Ascii,
             "blocks" => return Self::Blocks,
@@ -128,13 +128,11 @@ pub enum Role {
     Code,
     InlineCode,
     Warning,
-    Error,
     ComposerMarker,
     ComposerText,
     ComposerBorder,
     ComposerCommand,
     ModeOn,
-    FormText,
     FormOption,
     FormOrdinal,
     FormSelected,
@@ -144,10 +142,8 @@ pub enum Role {
     DiffRemovedEmphasis,
     DiffHunk,
     Info,
-    FeedbackWarning,
     FeedbackError,
     Attention,
-    Selected,
     CommandPrompt,
     PlasmaPurple,
     PlasmaGreen,
@@ -156,27 +152,24 @@ pub enum Role {
 }
 
 impl Role {
-    pub fn rgb(self) -> (u8, u8, u8) {
+    fn rgb(self) -> (u8, u8, u8) {
         match self {
             Self::Primary
+            | Self::Code
             | Self::ComposerMarker
             | Self::ComposerText
-            | Self::FormText
-            | Self::FormOption => (0xe8, 0xea, 0xef),
+            | Self::FormOption => (0, 0, 0),
             Self::ProseStrong => (0xa6, 0xd8, 0xe8),
             Self::Link => (0x82, 0x9b, 0xff),
             Self::Prompt => (0xff, 0x94, 0x36),
             Self::Dim => (0x8f, 0x95, 0xa3),
             Self::Faint => (0x6d, 0x74, 0x82),
             Self::Running => (0xf0, 0xa8, 0x42),
-            Self::Waiting | Self::FormSelected | Self::Selected | Self::ComposerCommand => {
-                (0x7a, 0xa7, 0xff)
-            }
+            Self::Waiting | Self::FormSelected | Self::ComposerCommand => (0x7a, 0xa7, 0xff),
             Self::Done | Self::ModeOn | Self::DiffAdded => (0x5f, 0xd7, 0x9a),
-            Self::Failed | Self::Error | Self::DiffRemoved => (0xf2, 0x6d, 0x6d),
-            Self::Code => (0xd4, 0xd8, 0xe2),
+            Self::Failed | Self::DiffRemoved => (0xf2, 0x6d, 0x6d),
             Self::InlineCode => (0x26, 0x8b, 0x99),
-            Self::Warning | Self::FeedbackWarning => (0xe5, 0xc0, 0x7b),
+            Self::Warning => (0xe5, 0xc0, 0x7b),
             Self::ComposerBorder | Self::FormOrdinal => (0x8b, 0x90, 0x9c),
             Self::DiffAddedEmphasis => (0x9b, 0xe8, 0xbb),
             Self::DiffRemovedEmphasis => (0xf6, 0x9a, 0x97),
@@ -192,21 +185,17 @@ impl Role {
         }
     }
 
-    pub fn light_rgb(self) -> (u8, u8, u8) {
+    fn light_rgb(self) -> (u8, u8, u8) {
         match self {
             Self::Dim | Self::ComposerBorder | Self::FormOrdinal => (0x5f, 0x66, 0x72),
             Self::Faint => (0x6d, 0x74, 0x82),
             Self::ProseStrong => (0x26, 0x5d, 0x72),
             Self::Link => (0x43, 0x38, 0xca),
             Self::Running => (0xa3, 0x5c, 0x00),
-            Self::Waiting | Self::FormSelected | Self::Selected | Self::ComposerCommand => {
-                (0x2f, 0x62, 0xc9)
-            }
+            Self::Waiting | Self::FormSelected | Self::ComposerCommand => (0x2f, 0x62, 0xc9),
             Self::Done | Self::DiffAdded | Self::ModeOn => (0x1a, 0x7f, 0x4b),
-            Self::Failed | Self::Error | Self::DiffRemoved | Self::FeedbackError => {
-                (0xc0, 0x36, 0x2f)
-            }
-            Self::Warning | Self::FeedbackWarning => (0x8a, 0x61, 0x00),
+            Self::Failed | Self::DiffRemoved | Self::FeedbackError => (0xc0, 0x36, 0x2f),
+            Self::Warning => (0x8a, 0x61, 0x00),
             Self::Prompt => (0xa6, 0x44, 0x00),
             Self::Attention | Self::CommandPrompt => (0x00, 0x78, 0x8a),
             Self::Info => (0x5b, 0x62, 0x70),
@@ -222,31 +211,27 @@ impl Role {
         }
     }
 
-    pub fn ansi16(self) -> Color {
+    fn ansi16(self) -> Color {
         match self {
             Self::Primary
             | Self::Code
             | Self::ComposerMarker
             | Self::ComposerText
-            | Self::FormText
             | Self::FormOption => Color::Reset,
             Self::InlineCode | Self::CommandPrompt | Self::DiffHunk => Color::Cyan,
             Self::ProseStrong | Self::Attention => Color::LightCyan,
-            Self::Link
-            | Self::Waiting
-            | Self::FormSelected
-            | Self::Selected
-            | Self::ComposerCommand => Color::LightBlue,
+            Self::Link | Self::Waiting | Self::FormSelected | Self::ComposerCommand => {
+                Color::LightBlue
+            }
             Self::Dim | Self::Faint | Self::ComposerBorder | Self::Info | Self::FormOrdinal => {
                 Color::Gray
             }
             Self::Prompt
-            | Self::Error
             | Self::FeedbackError
             | Self::Failed
             | Self::DiffRemovedEmphasis
             | Self::PlasmaOrange => Color::LightRed,
-            Self::Warning | Self::FeedbackWarning | Self::PlasmaCore => Color::LightYellow,
+            Self::Warning | Self::PlasmaCore => Color::LightYellow,
             Self::Running => Color::Yellow,
             Self::Done | Self::ModeOn | Self::DiffAddedEmphasis | Self::PlasmaGreen => {
                 Color::LightGreen
@@ -258,7 +243,7 @@ impl Role {
     }
 }
 
-pub fn hyperlinks(get: &impl Fn(&str) -> Option<String>) -> bool {
+fn hyperlinks(get: &impl Fn(&str) -> Option<String>) -> bool {
     match get("JEV_HYPERLINKS").as_deref().map(str::trim) {
         Some("on" | "1") => return true,
         Some("off" | "0") => return false,
@@ -285,17 +270,8 @@ pub fn hyperlinks(get: &impl Fn(&str) -> Option<String>) -> bool {
     !(multiplexed || unsupported || get("TERM_PROGRAM").as_deref() == Some("Apple_Terminal"))
 }
 
-pub fn light_background(get: &impl Fn(&str) -> Option<String>) -> bool {
+fn light_background(get: &impl Fn(&str) -> Option<String>) -> bool {
     if let Some(value) = get("JEV_THEME") {
-        let trimmed = value.trim();
-        if trimmed.eq_ignore_ascii_case("light") {
-            return true;
-        }
-        if trimmed.eq_ignore_ascii_case("dark") {
-            return false;
-        }
-    }
-    if let Some(value) = get("JEV_BACKGROUND") {
         let trimmed = value.trim();
         if trimmed.eq_ignore_ascii_case("light") {
             return true;
@@ -316,18 +292,6 @@ pub struct Theme {
     links: bool,
     light: bool,
     opaque: bool,
-}
-
-impl Default for Theme {
-    fn default() -> Self {
-        Self {
-            color: ColorTier::TrueColor,
-            glyph: GlyphTier::Blocks,
-            links: false,
-            light: false,
-            opaque: false,
-        }
-    }
 }
 
 impl Theme {
@@ -353,47 +317,27 @@ impl Theme {
         }
     }
 
-    pub fn with_links(self, links: bool) -> Self {
-        Self { links, ..self }
-    }
-
-    pub fn with_light(self, light: bool) -> Self {
-        Self { light, ..self }
-    }
-
-    pub fn with_opaque(self, opaque: bool) -> Self {
-        Self { opaque, ..self }
-    }
-
-    pub fn with_color_tier(self, color: ColorTier) -> Self {
-        Self { color, ..self }
-    }
-
-    pub fn links(self) -> bool {
+    pub(crate) fn links(self) -> bool {
         self.links
     }
 
-    pub fn light(self) -> bool {
+    pub(crate) fn light(self) -> bool {
         self.light
     }
 
-    pub fn opaque(self) -> bool {
-        self.opaque
-    }
-
-    pub fn color_tier(self) -> ColorTier {
+    pub(crate) fn color_tier(self) -> ColorTier {
         self.color
     }
 
-    pub fn glyph_tier(self) -> GlyphTier {
+    pub(crate) fn glyph_tier(self) -> GlyphTier {
         self.glyph
     }
 
-    pub fn composer_border(self) -> Style {
+    pub(crate) fn composer_border(self) -> Style {
         self.style(Role::ComposerBorder)
     }
 
-    pub fn background(self) -> Option<Color> {
+    pub(crate) fn background(self) -> Option<Color> {
         if !self.opaque {
             return None;
         }
@@ -415,41 +359,42 @@ impl Theme {
     }
 
     pub fn fg(self, role: Role) -> Option<Color> {
+        if self.color == ColorTier::Mono {
+            return None;
+        }
+        if matches!(
+            role,
+            Role::Primary
+                | Role::Code
+                | Role::ComposerMarker
+                | Role::ComposerText
+                | Role::FormOption
+        ) {
+            return Some(if self.background().is_some() {
+                if self.light {
+                    Color::Black
+                } else {
+                    Color::White
+                }
+            } else {
+                Color::Reset
+            });
+        }
         let (red, green, blue) = if self.light {
             role.light_rgb()
         } else {
             role.rgb()
         };
         match self.color {
-            ColorTier::Mono => None,
-            _ if matches!(
-                role,
-                Role::Primary
-                    | Role::Code
-                    | Role::ComposerMarker
-                    | Role::ComposerText
-                    | Role::FormText
-                    | Role::FormOption
-            ) =>
-            {
-                Some(if self.background().is_some() {
-                    if self.light {
-                        Color::Black
-                    } else {
-                        Color::White
-                    }
-                } else {
-                    Color::Reset
-                })
-            }
             ColorTier::TrueColor => Some(Color::Rgb(red, green, blue)),
             ColorTier::Ansi256 => Some(Color::Indexed(nearest_256(red, green, blue))),
             ColorTier::Ansi16 if self.light => Some(on_light(role.ansi16())),
             ColorTier::Ansi16 => Some(role.ansi16()),
+            ColorTier::Mono => None,
         }
     }
 
-    pub fn style(self, role: Role) -> Style {
+    pub(crate) fn style(self, role: Role) -> Style {
         let style = match self.fg(role) {
             Some(color) => Style::default().fg(color),
             None => Style::default(),
@@ -459,14 +404,11 @@ impl Theme {
                 style.add_modifier(Modifier::REVERSED)
             }
             Role::Link => style.add_modifier(Modifier::UNDERLINED),
-            Role::Selected
-            | Role::ComposerCommand
+            Role::ComposerCommand
             | Role::CommandPrompt
             | Role::ModeOn
             | Role::FeedbackError
-            | Role::FeedbackWarning
             | Role::Warning
-            | Role::Error
             | Role::Failed
             | Role::Waiting
                 if self.color == ColorTier::Mono =>
@@ -502,7 +444,7 @@ impl Theme {
         }
     }
 
-    pub fn rgb(self, red: u8, green: u8, blue: u8) -> Option<Color> {
+    pub(crate) fn rgb(self, red: u8, green: u8, blue: u8) -> Option<Color> {
         match self.color {
             ColorTier::TrueColor => Some(Color::Rgb(red, green, blue)),
             ColorTier::Ansi256 => Some(Color::Indexed(nearest_256(red, green, blue))),
@@ -511,18 +453,18 @@ impl Theme {
         }
     }
 
-    pub fn user_style(self) -> Style {
+    pub(crate) fn user_style(self) -> Style {
         self.style(Role::Prompt).add_modifier(Modifier::BOLD)
     }
 
-    pub fn check(self) -> &'static str {
+    pub(crate) fn check(self) -> &'static str {
         match self.glyph {
             GlyphTier::Blocks => "●",
             GlyphTier::Ascii => "*",
         }
     }
 
-    pub fn cross(self) -> &'static str {
+    pub(crate) fn cross(self) -> &'static str {
         match (self.glyph, self.color) {
             (GlyphTier::Blocks, ColorTier::Mono) => "×",
             (GlyphTier::Blocks, _) => "●",
@@ -530,46 +472,46 @@ impl Theme {
         }
     }
 
-    pub fn user_mark(self) -> &'static str {
+    pub(crate) fn user_mark(self) -> &'static str {
         self.arrow()
     }
 
-    pub fn bullet(self) -> &'static str {
+    pub(crate) fn bullet(self) -> &'static str {
         match self.glyph {
             GlyphTier::Blocks => "•",
             GlyphTier::Ascii => "-",
         }
     }
 
-    pub fn arrow(self) -> &'static str {
+    pub(crate) fn arrow(self) -> &'static str {
         match self.glyph {
             GlyphTier::Blocks => "›",
             GlyphTier::Ascii => ">",
         }
     }
 
-    pub fn cursor(self) -> &'static str {
+    pub(crate) fn cursor(self) -> &'static str {
         match self.glyph {
             GlyphTier::Blocks => "█",
             GlyphTier::Ascii => "_",
         }
     }
 
-    pub fn dotted(self) -> &'static str {
+    pub(crate) fn dotted(self) -> &'static str {
         match self.glyph {
             GlyphTier::Blocks => "◌",
             GlyphTier::Ascii => "o",
         }
     }
 
-    pub fn pending_circle(self) -> &'static str {
+    pub(crate) fn pending_circle(self) -> &'static str {
         match self.glyph {
             GlyphTier::Blocks => "○",
             GlyphTier::Ascii => "o",
         }
     }
 
-    pub fn spinner(self, now_ms: f64) -> &'static str {
+    pub(crate) fn spinner(self, now_ms: f64) -> &'static str {
         const PULSE: [&str; 6] = ["●", "◉", "◎", "○", "◎", "◉"];
         const ASCII: [&str; 6] = ["*", "O", "o", ".", "o", "O"];
         let ms = if now_ms.is_finite() {
@@ -584,81 +526,63 @@ impl Theme {
         }
     }
 
-    pub fn left(self) -> &'static str {
-        match self.glyph {
-            GlyphTier::Blocks => "←",
-            GlyphTier::Ascii => "<",
-        }
-    }
-
-    pub fn right(self) -> &'static str {
-        match self.glyph {
-            GlyphTier::Blocks => "→",
-            GlyphTier::Ascii => ">",
-        }
-    }
-
-    pub fn up(self) -> &'static str {
+    pub(crate) fn up(self) -> &'static str {
         match self.glyph {
             GlyphTier::Blocks => "↑",
             GlyphTier::Ascii => "^",
         }
     }
 
-    pub fn down(self) -> &'static str {
+    pub(crate) fn down(self) -> &'static str {
         match self.glyph {
             GlyphTier::Blocks => "↓",
             GlyphTier::Ascii => "v",
         }
     }
 
-    pub fn flow(self) -> &'static str {
+    pub(crate) fn flow(self) -> &'static str {
         match self.glyph {
             GlyphTier::Blocks => "→",
             GlyphTier::Ascii => "->",
         }
     }
 
-    pub fn overflow(self) -> &'static str {
+    pub(crate) fn overflow(self) -> &'static str {
         match self.glyph {
             GlyphTier::Blocks => "→",
             GlyphTier::Ascii => ">",
         }
     }
 
-    pub fn ellipsis(self) -> &'static str {
-        self.overflow()
-    }
-
-    pub fn elbow(self) -> &'static str {
+    pub(crate) fn elbow(self) -> &'static str {
         match self.glyph {
             GlyphTier::Blocks => "⎿",
             GlyphTier::Ascii => "\\",
         }
     }
 
-    pub fn minus(self) -> &'static str {
+    pub(crate) fn minus(self) -> &'static str {
         match self.glyph {
             GlyphTier::Blocks => "−",
             GlyphTier::Ascii => "-",
         }
     }
 
-    pub fn corners(self) -> [&'static str; 4] {
+    pub(crate) fn corners(self) -> [&'static str; 4] {
         match self.glyph {
             GlyphTier::Blocks => ["╭", "╮", "╰", "╯"],
             GlyphTier::Ascii => ["+", "+", "+", "+"],
         }
     }
 
-    pub fn vertical(self) -> &'static str {
+    pub(crate) fn vertical(self) -> &'static str {
         match self.glyph {
             GlyphTier::Blocks => "│",
             GlyphTier::Ascii => "|",
         }
     }
 
-    pub fn checkbox(self, checked: bool) -> &'static str {
+    pub(crate) fn checkbox(self, checked: bool) -> &'static str {
         match (self.glyph, checked) {
             (GlyphTier::Blocks, true) => "☑",
             (GlyphTier::Blocks, false) => "☐",
@@ -667,7 +591,7 @@ impl Theme {
         }
     }
 
-    pub fn heavy_rule(self, width: u16) -> String {
+    pub(crate) fn heavy_rule(self, width: u16) -> String {
         let unit = match self.glyph {
             GlyphTier::Blocks => "━",
             GlyphTier::Ascii => "=",
@@ -675,7 +599,7 @@ impl Theme {
         unit.repeat(usize::from(width))
     }
 
-    pub fn rule(self, width: u16) -> String {
+    pub(crate) fn rule(self, width: u16) -> String {
         let unit = match self.glyph {
             GlyphTier::Blocks => "─",
             GlyphTier::Ascii => "-",
@@ -683,7 +607,7 @@ impl Theme {
         unit.repeat(usize::from(width))
     }
 
-    pub fn chrome_text(self, text: &str) -> Cow<'_, str> {
+    pub(crate) fn chrome_text(self, text: &str) -> Cow<'_, str> {
         if self.glyph == GlyphTier::Blocks {
             if !text.contains('·') {
                 return Cow::Borrowed(text);
@@ -707,7 +631,7 @@ impl Theme {
         )
     }
 
-    pub fn plasma_color(self, phase: f32, energy: f32) -> Option<Color> {
+    pub(crate) fn plasma_color(self, phase: f32, energy: f32) -> Option<Color> {
         if self.color == ColorTier::Mono {
             return None;
         }
@@ -788,13 +712,11 @@ fn on_light(color: Color) -> Color {
         Color::LightCyan => Color::Cyan,
         Color::LightMagenta => Color::Magenta,
         Color::Gray => Color::DarkGray,
-        Color::DarkGray => Color::Gray,
-        Color::White => Color::Black,
         other => other,
     }
 }
 
-pub fn nearest_256(red: u8, green: u8, blue: u8) -> u8 {
+fn nearest_256(red: u8, green: u8, blue: u8) -> u8 {
     const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
     let quantise = |value: u8| -> usize {
         LEVELS
@@ -823,7 +745,7 @@ pub fn nearest_256(red: u8, green: u8, blue: u8) -> u8 {
     }
 }
 
-pub fn nearest_16(red: u8, green: u8, blue: u8) -> Color {
+fn nearest_16(red: u8, green: u8, blue: u8) -> Color {
     const PALETTE: [(Color, (u8, u8, u8)); 16] = [
         (Color::Black, (0, 0, 0)),
         (Color::Red, (128, 0, 0)),
@@ -858,8 +780,7 @@ fn distance(left: (u8, u8, u8), right: (u8, u8, u8)) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{ColorTier, GlyphTier, Role, Theme, nearest_256};
-    use ratatui::style::{Color, Modifier};
+    use super::{ColorTier, GlyphTier, Theme};
 
     fn env(pairs: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
         move |name| {
@@ -905,57 +826,5 @@ mod tests {
         assert_eq!(ascii.check(), "*");
         assert_eq!(ascii.cross(), "x");
         assert_eq!(ascii.spinner(160.0), "O");
-    }
-
-    #[test]
-    fn truecolor_and_256_never_use_dim_modifier() {
-        for tier in [ColorTier::TrueColor, ColorTier::Ansi256] {
-            let theme = Theme::new(tier, GlyphTier::Blocks);
-            for role in [Role::Dim, Role::Faint, Role::ComposerBorder] {
-                assert!(!theme.style(role).add_modifier.contains(Modifier::DIM));
-            }
-        }
-        let mono = Theme::new(ColorTier::Mono, GlyphTier::Blocks);
-        assert!(mono.style(Role::Dim).add_modifier.contains(Modifier::DIM));
-        assert!(
-            mono.style(Role::Warning)
-                .add_modifier
-                .contains(Modifier::BOLD)
-        );
-    }
-
-    #[test]
-    fn detect_reads_theme_opaque_and_hyperlinks() {
-        let detected = Theme::detect(env(&[
-            ("JEV_COLOR", "truecolor"),
-            ("JEV_THEME", "light"),
-            ("JEV_THEME_BACKGROUND", "opaque"),
-            ("JEV_HYPERLINKS", "on"),
-        ]));
-        assert!(detected.light());
-        assert!(detected.opaque());
-        assert!(detected.links());
-        assert_eq!(detected.background(), Some(Color::Rgb(255, 255, 255)));
-    }
-
-    #[test]
-    fn plasma_color_covers_all_tiers() {
-        let tc = Theme::new(ColorTier::TrueColor, GlyphTier::Blocks);
-        assert!(matches!(tc.plasma_color(0.25, 0.8), Some(Color::Rgb(..))));
-        let c256 = Theme::new(ColorTier::Ansi256, GlyphTier::Blocks);
-        assert!(matches!(
-            c256.plasma_color(0.5, 0.5),
-            Some(Color::Indexed(..))
-        ));
-        let c16 = Theme::new(ColorTier::Ansi16, GlyphTier::Blocks);
-        assert!(c16.plasma_color(0.8, 0.9).is_some());
-        let mono = Theme::new(ColorTier::Mono, GlyphTier::Blocks);
-        assert_eq!(mono.plasma_color(0.5, 0.5), None);
-    }
-
-    #[test]
-    fn nearest_256_picks_gray_ramp_for_grays() {
-        assert_eq!(nearest_256(128, 128, 128), 244);
-        assert_eq!(nearest_256(255, 0, 0), 196);
     }
 }

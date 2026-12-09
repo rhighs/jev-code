@@ -1,10 +1,10 @@
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
-use jev_sdk::{Error, Result, Signal};
-
+use crate::error::{Error, Result};
 use crate::harness::{AuthorizeHook, Harness, HarnessOptions};
 use crate::render_plain::{self, RenderOpts};
+use crate::signal::Signal;
 use crate::terminal_style;
 use crate::tools;
 use crate::transcript::{Item, SessionEvent, Transcript};
@@ -36,7 +36,6 @@ impl Printer {
                     std::env::var("NO_COLOR").ok().as_deref(),
                     std::env::var("TERM").ok().as_deref(),
                 ),
-                width: None,
             },
             state: Transcript::new(),
             printed: 0,
@@ -129,11 +128,9 @@ impl Printer {
         Ok(())
     }
 
-    pub fn resolve(&mut self, tool: &str, allowed: bool) {
-        self.state.apply_session(&SessionEvent::PermissionResult {
-            tool: tool.to_owned(),
-            allowed,
-        });
+    pub fn resolve(&mut self, allowed: bool) {
+        self.state
+            .apply_session(&SessionEvent::PermissionResult { allowed });
     }
 
     #[must_use]
@@ -199,7 +196,6 @@ pub async fn print_run(mut opts: PrintOptions) -> Result<RunResult> {
                     )?;
                 }
             }
-            let name = tool.name.clone();
             let allowed = match confirm {
                 Some(confirm) => confirm(tool, args, signal).await?,
                 None => false,
@@ -207,7 +203,7 @@ pub async fn print_run(mut opts: PrintOptions) -> Result<RunResult> {
             printer
                 .lock()
                 .map_err(|error| Error::failed(error.to_string()))?
-                .resolve(&name, allowed);
+                .resolve(allowed);
             Ok(allowed)
         })
     }));
@@ -224,4 +220,153 @@ pub async fn print_run(mut opts: PrintOptions) -> Result<RunResult> {
         opts.stdout.flush()?;
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::{Value, json};
+
+    use super::{PrintOptions, Printer, print_run};
+    use crate::error::{Error, Result};
+    use crate::harness::{HarnessOptions, JournalDirectory};
+    use crate::signal::Signal;
+    use crate::testing::{ScriptedProvider, choice_answer, response};
+    use crate::types::{EventBody, HarnessEvent, RunStatus};
+
+    #[derive(Clone, Default)]
+    struct Buffer(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Buffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .map_err(|error| std::io::Error::other(error.to_string()))?
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Buffer {
+        fn text(&self) -> Result<String> {
+            let bytes = self
+                .0
+                .lock()
+                .map_err(|error| Error::failed(error.to_string()))?
+                .clone();
+            String::from_utf8(bytes).map_err(|error| Error::failed(error.to_string()))
+        }
+    }
+
+    fn event(value: Value) -> Result<HarnessEvent> {
+        Ok(serde_json::from_value(value)?)
+    }
+
+    #[test]
+    fn streams_partial_lines_once_and_sanitizes_terminal_output() -> Result<()> {
+        let stderr = Buffer::default();
+        let mut printer = Printer::new(Box::new(stderr.clone()), None, false);
+        for (kind, data) in [
+            (
+                "tool_start",
+                json!({"tool":"bash", "args":{"command":"echo hello"}}),
+            ),
+            ("tool_output", json!({"stream":"stdout", "text":"hell"})),
+            (
+                "tool_output",
+                json!({"stream":"stdout", "text":"o\u{1b}[31m\nlast"}),
+            ),
+            (
+                "tool_end",
+                json!({"turn":1,"tool":"bash","args":{"command":"echo hello"},"result":{"ok":true,"output":"hello\nlast"},"durationMs":1}),
+            ),
+        ] {
+            printer.on_event(&event(
+                json!({"type":kind,"data":data,"runId":"r1","timestamp":"t","elapsedMs":0,"turn":1}),
+            )?)?;
+        }
+        let text = stderr.text()?;
+        assert_eq!(text.matches("hello").count(), 2);
+        assert_eq!(text.matches("  │ hello\n").count(), 1);
+        assert_eq!(text.matches("  │ last\n").count(), 1);
+        assert!(!text.contains('\u{1b}'));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn non_tty_print_denies_writes_and_json_only_contains_harness_events() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let provider = ScriptedProvider::responder(Box::new(|_, questions| {
+            let answers = questions
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(key, question)| {
+                    let criteria = question["criteria"].as_object().unwrap();
+                    let chosen = if criteria.contains_key("write_file") {
+                        "write_file"
+                    } else if criteria.contains_key("plan_0") {
+                        "plan_0"
+                    } else {
+                        criteria.keys().next().map_or("", String::as_str)
+                    };
+                    let answer = choice_answer(
+                        chosen,
+                        &criteria
+                            .keys()
+                            .map(|label| (label.as_str(), f64::from(label == chosen)))
+                            .collect::<Vec<_>>(),
+                    );
+                    (key.clone(), answer)
+                })
+                .collect();
+            Ok(response(Value::Object(answers)))
+        }));
+        let mut harness = HarnessOptions::new(root.path(), provider);
+        harness.journal_directory = JournalDirectory::Disabled;
+        harness.max_turns = 1;
+        let stdout = Buffer::default();
+        let stderr = Buffer::default();
+        let result = print_run(PrintOptions {
+            harness,
+            prompt: "Write blocked.txt with \"blocked\".".to_owned(),
+            stdout: Box::new(stdout.clone()),
+            stderr: Box::new(stderr.clone()),
+            stderr_is_tty: false,
+            yes: false,
+            confirm_writes: true,
+            json: true,
+            signal: Signal::never(),
+            confirm: None,
+        })
+        .await?;
+        assert_eq!(result.status, RunStatus::Limited, "{}", result.summary);
+        assert!(!root.path().join("blocked.txt").exists());
+        assert!(
+            stderr
+                .text()?
+                .contains("needs confirmation; run with --yes")
+        );
+        let events: Vec<HarnessEvent> = stdout
+            .text()?
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert!(matches!(events.first().unwrap().body, EventBody::Start(_)));
+        assert!(matches!(events.last().unwrap().body, EventBody::End(_)));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event.body, EventBody::ToolEnd(_)))
+                .count(),
+            1
+        );
+        Ok(())
+    }
 }
