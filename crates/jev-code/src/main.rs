@@ -1,30 +1,38 @@
 mod args;
 mod eval;
+mod gateway;
+mod mcp;
 mod replay;
 mod session;
+mod synth;
 
-use indexmap::IndexMap;
 use std::io::IsTerminal;
 use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use clap::Parser;
+use indexmap::IndexMap;
 use jev_core::AbortController;
-use jev_core::ClientConfig;
 use jev_core::DecisionProvider;
 use jev_core::Error;
 use jev_core::Result;
-use jev_core::TypeSafeClient;
-use jev_core::ast_adapters;
 use jev_core::config;
 use jev_core::env;
 use jev_core::harness::HarnessOptions;
 use jev_core::harness::JournalDirectory;
 use jev_core::print::PrintOptions;
+use jev_core::providers::ProviderKind;
+use jev_core::providers::ProviderSummary;
+use jev_core::providers::build_provider;
+use jev_core::providers::list_provider_summaries;
+use jev_core::providers::resolve_provider_spec;
+use jev_core::synth::LanguageInfo;
 use jev_core::types::RunStatus;
 use jev_tui::terminal::ScreenMode;
 use jev_tui::theme::Theme;
+use serde::Serialize;
 use tokio::io::AsyncBufReadExt;
 use tokio::io::AsyncReadExt;
 use tokio::io::BufReader;
@@ -33,10 +41,10 @@ const KEY_PROMPT: &str =
     "Paste your typesafe.ai API key (saved to ~/.config/jev-code/config.json): ";
 
 const DECIDE_HELP: &str = "\
-jev-code decide \"<question>\" --choices a,b [--json] [--truncate]
-jev-code decide --true \"<statement>\" [--threshold <0..1>] [--lines] [--json] [--truncate]
-jev-code decide --score \"<criteria>\" [--lines] [--json] [--truncate]
-jev-code decide --spec <file.json> [--json] [--truncate]
+jev-code decide \"<question>\" --choices a,b [--provider <name>] [--model <id>] [--json] [--truncate]
+jev-code decide --true \"<statement>\" [--threshold <0..1>] [--lines] [--provider <name>] [--model <id>] [--json] [--truncate]
+jev-code decide --score \"<criteria>\" [--lines] [--provider <name>] [--model <id>] [--json] [--truncate]
+jev-code decide --spec <file.json> [--provider <name>] [--model <id>] [--json] [--truncate]
 
 Decide on stdin using typed Jev decisions. Failures exit 125.
   --choices <a,b,...>  Choose one label; prints \"label confidence\" and exits with the label index
@@ -46,9 +54,66 @@ Decide on stdin using typed Jev decisions. Failures exit 125.
   --threshold <0..1>   Cutoff for --true (default: 0.5)
   --lines              With --true or --score: decide per stdin line, ranked best first
   --truncate           Decide on the UTF-8 head when stdin exceeds the request limit
+  --provider <name>    Decision provider (typesafe, openai, gemini, cloudflare, openai-compat)
+  --model <id>         Model identifier override
   --json               Print each answer as a decision event
   --help, -h           Show help
 ";
+
+const LOGIN_HELP: &str = "\
+jev-code login [--provider <name>]
+
+Prompt for an API key and save it to ~/.config/jev-code/config.json.
+";
+
+const LOGOUT_HELP: &str = "\
+jev-code logout [--provider <name>]
+
+Remove a saved API key from ~/.config/jev-code/config.json.
+";
+
+const PROVIDERS_HELP: &str = "\
+jev-code providers [--json]
+
+List supported decision providers, default models, credential env vars, and configuration status.
+";
+
+#[derive(Debug, Parser)]
+#[command(disable_help_flag = true, disable_version_flag = true)]
+struct ProviderAuthArgs {
+    #[arg(long, short = 'h')]
+    help: bool,
+    #[arg(long, value_parser = args::parse_provider)]
+    provider: Option<ProviderKind>,
+}
+
+#[derive(Debug, Parser)]
+#[command(disable_help_flag = true, disable_version_flag = true)]
+struct ProvidersArgs {
+    #[arg(long, short = 'h')]
+    help: bool,
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProvidersResponse {
+    pub default: &'static str,
+    pub providers: Vec<ProviderSummary>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AstListResponse {
+    pub languages: Vec<LanguageInfo>,
+}
+
+pub(crate) fn ast_list_response() -> AstListResponse {
+    AstListResponse {
+        languages: jev_core::synth::list_languages(),
+    }
+}
 
 fn wants_decide_help(argv: &[String]) -> bool {
     let mut words = argv.iter();
@@ -61,7 +126,13 @@ fn wants_decide_help(argv: &[String]) -> bool {
         }
         if matches!(
             word.as_str(),
-            "--choices" | "--true" | "--score" | "--spec" | "--threshold"
+            "--choices"
+                | "--true"
+                | "--score"
+                | "--spec"
+                | "--threshold"
+                | "--provider"
+                | "--model"
         ) {
             let _ = words.next();
         }
@@ -69,13 +140,79 @@ fn wants_decide_help(argv: &[String]) -> bool {
     false
 }
 
-struct Environment {
-    values: IndexMap<String, String>,
-    tty: bool,
+fn extract_decide_provider_args(
+    argv: &[String],
+) -> Result<(Option<ProviderKind>, Option<String>, Vec<String>)> {
+    let mut provider = None;
+    let mut model = None;
+    let mut rest = Vec::with_capacity(argv.len());
+    let mut words = argv.iter();
+    while let Some(word) = words.next() {
+        if word == "--" {
+            rest.push(word.clone());
+            rest.extend(words.cloned());
+            break;
+        }
+        if word == "--provider" {
+            let value = words
+                .next()
+                .filter(|next| !next.starts_with("--"))
+                .ok_or_else(|| Error::failed("--provider needs a value."))?;
+            provider = Some(args::parse_provider(value).map_err(Error::failed)?);
+            continue;
+        }
+        if let Some(value) = word.strip_prefix("--provider=") {
+            provider = Some(args::parse_provider(value).map_err(Error::failed)?);
+            continue;
+        }
+        if word == "--model" {
+            let value = words
+                .next()
+                .filter(|next| !next.starts_with("--"))
+                .ok_or_else(|| Error::failed("--model needs a value."))?;
+            model = Some(value.clone());
+            continue;
+        }
+        if let Some(value) = word.strip_prefix("--model=") {
+            model = Some(value.to_owned());
+            continue;
+        }
+        rest.push(word.clone());
+    }
+    Ok((provider, model, rest))
+}
+
+fn provider_key_prompt(kind: ProviderKind) -> String {
+    if kind == ProviderKind::TypeSafe {
+        KEY_PROMPT.to_owned()
+    } else {
+        format!(
+            "Paste your {} API key (saved to ~/.config/jev-code/config.json): ",
+            kind.as_str()
+        )
+    }
+}
+
+fn save_provider_key(saved: &mut config::Config, kind: ProviderKind, key: String) {
+    if kind == ProviderKind::TypeSafe {
+        saved.api_key = Some(key);
+    } else {
+        saved
+            .providers
+            .entry(kind.as_str().to_owned())
+            .or_default()
+            .api_key = Some(key);
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Environment {
+    pub(crate) values: IndexMap<String, String>,
+    pub(crate) tty: bool,
 }
 
 impl Environment {
-    fn load(cwd: &Path) -> Result<Self> {
+    pub(crate) fn load(cwd: &Path) -> Result<Self> {
         let mut values: IndexMap<_, _> = std::env::vars().collect();
         for (key, value) in env::load_project_env(cwd)? {
             values.insert(key, value);
@@ -86,39 +223,89 @@ impl Environment {
         })
     }
 
-    fn get(&self, key: &str) -> Option<String> {
+    pub(crate) fn get(&self, key: &str) -> Option<String> {
         self.values.get(key).cloned()
     }
 
-    async fn provider(&self, interactive: bool) -> Result<Arc<dyn DecisionProvider>> {
-        let key = config::resolve_api_key(
-            || async move {
-                if interactive {
-                    config::prompt_secret(KEY_PROMPT)
-                } else {
-                    Ok(None)
-                }
-            },
-            &self.values,
-        )
-        .await?
-        .ok_or_else(|| Error::failed(config::NO_KEY))?;
-        let client = TypeSafeClient::new(ClientConfig {
-            api_key: Some(key),
-            base_url: Some(
-                self.get("TYPESAFE_BASE_URL")
-                    .filter(|url| !url.trim().is_empty())
-                    .unwrap_or_else(|| jev_core::client::DEFAULT_BASE_URL.to_owned()),
-            ),
-            default_model: self.get("TYPESAFE_DEFAULT_MODEL"),
-            timeout_ms: Some(30_000),
+    pub(crate) fn env_bool(&self, key: &str) -> bool {
+        self.values.get(key).is_some_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes"
+            )
         })
-        .map_err(|error| Error::failed(error.to_string()))?;
-        Ok(Arc::new(client))
+    }
+
+    pub(crate) fn default_provider_kind(&self) -> Result<ProviderKind> {
+        let saved = config::read_config(&self.values)?;
+        resolve_provider_spec(None, None, &self.values, &saved)
+            .map(|spec| spec.kind)
+            .map_err(|error| Error::failed(error.to_string()))
+    }
+
+    pub(crate) fn providers_response(
+        &self,
+        override_default: Option<ProviderKind>,
+    ) -> Result<ProvidersResponse> {
+        let saved = config::read_config(&self.values)?;
+        let default = match override_default {
+            Some(kind) => kind,
+            None => {
+                resolve_provider_spec(None, None, &self.values, &saved)
+                    .map_err(|error| Error::failed(error.to_string()))?
+                    .kind
+            }
+        };
+        Ok(ProvidersResponse {
+            default: default.as_str(),
+            providers: list_provider_summaries(&self.values, &saved),
+        })
+    }
+
+    pub(crate) async fn provider_for(
+        &self,
+        kind: Option<ProviderKind>,
+        model: Option<String>,
+        interactive: bool,
+    ) -> Result<(Arc<dyn DecisionProvider>, ProviderKind, String)> {
+        let mut saved = config::read_config(&self.values)?;
+        let mut spec = resolve_provider_spec(kind, model, &self.values, &saved)
+            .map_err(|error| Error::failed(error.to_string()))?;
+        spec.timeout_ms = Some(30_000);
+        if spec.api_key.is_none() && spec.kind != ProviderKind::OpenAiCompat {
+            if interactive && self.tty {
+                let prompt = provider_key_prompt(spec.kind);
+                if let Some(key) =
+                    config::prompt_secret(&prompt)?.filter(|value| !value.trim().is_empty())
+                {
+                    save_provider_key(&mut saved, spec.kind, key.clone());
+                    config::write_config(&saved, &self.values)?;
+                    spec.api_key = Some(key);
+                }
+            }
+            if spec.api_key.is_none() {
+                if spec.kind == ProviderKind::TypeSafe {
+                    return Err(Error::failed(config::NO_KEY));
+                }
+                return Err(Error::failed(format!(
+                    "No API key for provider {}. Run `jev-code login --provider {}`, or set {}.",
+                    spec.kind.as_str(),
+                    spec.kind.as_str(),
+                    spec.kind.api_key_env(),
+                )));
+            }
+        }
+        let resolved_kind = spec.kind;
+        let resolved_model = spec
+            .model
+            .clone()
+            .unwrap_or_else(|| resolved_kind.default_model().to_owned());
+        let provider = build_provider(spec).map_err(|error| Error::failed(error.to_string()))?;
+        Ok((provider, resolved_kind, resolved_model))
     }
 }
 
-async fn stdin_text(limit: usize, reject_long: bool) -> Result<String> {
+pub(crate) async fn stdin_text(limit: usize, reject_long: bool) -> Result<String> {
     let mut bytes = Vec::new();
     tokio::io::stdin()
         .take(limit as u64 * 4 + 1)
@@ -133,25 +320,101 @@ async fn stdin_text(limit: usize, reject_long: bool) -> Result<String> {
     Ok(text.into_owned())
 }
 
-fn login(environment: &Environment) -> Result<u8> {
-    let key = config::prompt_secret(KEY_PROMPT)?
+fn login(argv: &[String], environment: &Environment) -> Result<u8> {
+    let parsed = ProviderAuthArgs::try_parse_from(
+        std::iter::once("login").chain(argv.iter().map(String::as_str)),
+    )
+    .map_err(|error| Error::failed(error.to_string()))?;
+    if parsed.help {
+        write!(std::io::stdout(), "{LOGIN_HELP}")?;
+        return Ok(0);
+    }
+    let kind = parsed.provider.unwrap_or(ProviderKind::TypeSafe);
+    let key = config::prompt_secret(&provider_key_prompt(kind))?
         .ok_or_else(|| Error::failed("login needs a terminal and a non-empty key."))?;
     let mut saved = config::read_config(&environment.values)?;
-    saved.api_key = Some(key);
+    save_provider_key(&mut saved, kind, key);
     let path = config::write_config(&saved, &environment.values)?;
-    writeln!(std::io::stdout(), "Saved API key to {}", path.display())?;
+    if kind == ProviderKind::TypeSafe {
+        writeln!(std::io::stdout(), "Saved API key to {}", path.display())?;
+    } else {
+        writeln!(
+            std::io::stdout(),
+            "Saved {} API key to {}",
+            kind.as_str(),
+            path.display()
+        )?;
+    }
     Ok(0)
 }
 
-fn logout(environment: &Environment) -> Result<u8> {
+fn logout(argv: &[String], environment: &Environment) -> Result<u8> {
+    let parsed = ProviderAuthArgs::try_parse_from(
+        std::iter::once("logout").chain(argv.iter().map(String::as_str)),
+    )
+    .map_err(|error| Error::failed(error.to_string()))?;
+    if parsed.help {
+        write!(std::io::stdout(), "{LOGOUT_HELP}")?;
+        return Ok(0);
+    }
+    let kind = parsed.provider.unwrap_or(ProviderKind::TypeSafe);
     let mut saved = config::read_config(&environment.values)?;
-    saved.api_key = None;
+    if kind == ProviderKind::TypeSafe {
+        saved.api_key = None;
+        saved.providers.shift_remove("typesafe");
+    } else {
+        saved.providers.shift_remove(kind.as_str());
+    }
     let path = config::write_config(&saved, &environment.values)?;
-    writeln!(
-        std::io::stdout(),
-        "Removed the API key from {}",
-        path.display()
-    )?;
+    if kind == ProviderKind::TypeSafe {
+        writeln!(
+            std::io::stdout(),
+            "Removed the API key from {}",
+            path.display()
+        )?;
+    } else {
+        writeln!(
+            std::io::stdout(),
+            "Removed the {} API key from {}",
+            kind.as_str(),
+            path.display()
+        )?;
+    }
+    Ok(0)
+}
+
+fn providers(argv: &[String], environment: &Environment) -> Result<u8> {
+    let parsed = ProvidersArgs::try_parse_from(
+        std::iter::once("providers").chain(argv.iter().map(String::as_str)),
+    )
+    .map_err(|error| Error::failed(error.to_string()))?;
+    if parsed.help {
+        write!(std::io::stdout(), "{PROVIDERS_HELP}")?;
+        return Ok(0);
+    }
+    let response = environment.providers_response(None)?;
+    if parsed.json {
+        writeln!(
+            std::io::stdout(),
+            "{}",
+            serde_json::to_string_pretty(&response)?
+        )?;
+    } else {
+        for provider in response.providers {
+            writeln!(
+                std::io::stdout(),
+                "{}\t{}\t{}\t{}",
+                provider.id,
+                provider.default_model,
+                provider.api_key_env,
+                if provider.configured {
+                    "configured"
+                } else {
+                    "unconfigured"
+                },
+            )?;
+        }
+    }
     Ok(0)
 }
 
@@ -165,13 +428,21 @@ fn ast(args: &args::Args) -> Result<u8> {
         .as_slice()
     {
         ["list"] => {
-            for adapter in ast_adapters::AstRegistry::default().list() {
+            if args.json {
                 writeln!(
                     std::io::stdout(),
-                    "{}\t{}\tbuilt-in",
-                    adapter.id,
-                    adapter.extensions.join(", "),
+                    "{}",
+                    serde_json::to_string_pretty(&ast_list_response())?
                 )?;
+            } else {
+                for language in jev_core::synth::list_languages() {
+                    writeln!(
+                        std::io::stdout(),
+                        "{}\t{}\tbuilt-in",
+                        language.id,
+                        language.extensions.join(", "),
+                    )?;
+                }
             }
         }
         _ => {
@@ -237,9 +508,14 @@ async fn execute() -> Result<u8> {
     let environment = Environment::load(&cwd)?;
     let argv: Vec<_> = std::env::args().collect();
     match argv.get(1).map(String::as_str) {
-        Some("login") => return login(&environment),
-        Some("logout") => return logout(&environment),
+        Some("login") => return login(&argv[2..], &environment),
+        Some("logout") => return logout(&argv[2..], &environment),
         Some("provider") => return Err(Error::failed("Unknown command: provider.")),
+        Some("providers") => return providers(&argv[2..], &environment),
+        Some("synth") => return synth::run(&argv[2..], &cwd, &environment).await,
+        Some("serve") => return gateway::serve(&argv[2..], &cwd, &environment).await,
+        Some("probe") => return gateway::probe(&argv[2..], &environment).await,
+        Some("mcp") => return mcp::run_stdio(&argv[2..], &cwd, &environment).await,
         Some("eval") => return eval::run(&argv[2..], &environment).await,
         Some("replay") => {
             return replay::run(
@@ -255,15 +531,23 @@ async fn execute() -> Result<u8> {
                 write!(std::io::stdout(), "{DECIDE_HELP}")?;
                 return Ok(0);
             }
-            let provider = match environment.provider(false).await {
-                Ok(provider) => provider,
+            let (provider_kind, model, decide_argv) = match extract_decide_provider_args(&argv[2..])
+            {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    writeln!(std::io::stderr(), "decide: {error}")?;
+                    return Ok(125);
+                }
+            };
+            let provider = match environment.provider_for(provider_kind, model, false).await {
+                Ok((provider, _, _)) => provider,
                 Err(error) => {
                     writeln!(std::io::stderr(), "decide: {error}")?;
                     return Ok(125);
                 }
             };
             let input = stdin_text(jev_core::grid::MAX_GRID_REQUEST_BYTES * 4, false).await?;
-            let result = jev_core::decide::run_decide(&argv[2..], &input, provider).await;
+            let result = jev_core::decide::run_decide(&decide_argv, &input, provider).await;
             write!(std::io::stdout(), "{}", result.stdout)?;
             write!(std::io::stderr(), "{}", result.stderr)?;
             return Ok(result.code as u8);
@@ -297,7 +581,9 @@ async fn execute() -> Result<u8> {
             "Supply a coding task, or start without arguments in a terminal. Use --help for options.",
         ));
     }
-    let provider = environment.provider(environment.tty).await?;
+    let (provider, _, model) = environment
+        .provider_for(args.provider, args.model.clone(), environment.tty)
+        .await?;
     let mut options = HarnessOptions::new(workspace, provider);
     options.experimental_grid = args.experimental_grid;
     options.allow_outside_workspace = args.allow_outside;
@@ -338,9 +624,7 @@ async fn execute() -> Result<u8> {
         };
         session::run(
             options,
-            environment
-                .get("TYPESAFE_DEFAULT_MODEL")
-                .unwrap_or_else(|| "jev-latest".to_owned()),
+            model,
             prompt,
             args.yes,
             args.confirm_writes,

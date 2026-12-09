@@ -4,6 +4,8 @@ Starts an interactive coding session in a terminal. Use -p for one-shot tasks.
 
 Options:
   --workspace <path>      Working directory (default: current directory)
+  --provider <name>       Decision provider (typesafe, openai, gemini, cloudflare, openai-compat)
+  --model <id>            Model identifier override
   --prompt-file <path>    Read a task from a UTF-8 file; - reads stdin
   --interactive           Force interactive mode (including with --prompt-file)
   --inline                Draw inline instead of the fullscreen view
@@ -26,16 +28,11 @@ Options:
   --help, -h              Show help
 
 Commands:
-  login                        Enter your typesafe.ai API key and save it under ~/.config/jev-code
-  logout                       Forget the saved API key
-  ast list                     List available AST adapters
-  eval [task]                  Run the live eval ladder (implies --yes; accepts --eval-out and --search-width)
-  eval list                    List available eval tasks
-  eval compare <a> <b>         Compare two .jev/eval record files
-  replay <run-id|file.jsonl>   Render a saved journal or JSONL file through the transcript
-    --speed <x>                Pace events at x times real time (default: instant; gaps capped at 2 s)
-    --inline                   Draw inline instead of the fullscreen view
-    --plain                    Print cards as text instead of the terminal view
+  login [--provider <name>]    Enter your typesafe.ai API key (or another provider's) and save it under ~/.config/jev-code
+  logout [--provider <name>]   Forget a saved API key
+  providers [--json]           List supported decision providers, default models, env vars, and status
+  ast list [--json]            List available AST adapters
+  synth [options] "<prompt>"   Synthesize compiler-verified AST code non-interactively (writes nothing without --write)
   decide "<q>" --choices a,b   Ask one choice over stdin; prints "label confidence" and exits with the label index
   decide --true "<statement>"  Print probability for stdin; exits 0 at or above --threshold (default: 0.5)
   decide --score "<criteria>"  Print expected level over a four-level rubric for stdin
@@ -43,8 +40,18 @@ Commands:
     --lines                    With --true or --score: decide per stdin line, ranked best first
     --truncate                 Decide on the UTF-8 head when stdin exceeds the request limit
     --json                     Print each decide answer as a decision event; failures exit 125
+  serve [options]              Start the HTTP REST and Streamable HTTP MCP gateway (default 127.0.0.1:8787)
+  probe [--url <http://...>]   Check gateway readiness over HTTP/1.1 (exits 0 on HTTP 200)
+  mcp [options]                Serve Model Context Protocol (JSON-RPC 2.0) over stdio
+  eval [task]                  Run the live eval ladder (implies --yes; accepts --eval-out and --search-width)
+  eval list                    List available eval tasks
+  eval compare <a> <b>         Compare two .jev/eval record files
+  replay <run-id|file.jsonl>   Render a saved journal or JSONL file through the transcript
+    --speed <x>                Pace events at x times real time (default: instant; gaps capped at 2 s)
+    --inline                   Draw inline instead of the fullscreen view
+    --plain                    Print cards as text instead of the terminal view
 
-The first run asks for your API key; TYPESAFE_API_KEY in the environment overrides the saved one.
+The first run asks for your API key; TYPESAFE_API_KEY (or provider-specific env vars) overrides the saved one.
 Ctrl-C cancels the current run.
 Direct file tools stay in the workspace unless --allow-outside is set.
 Bash is an ordinary host shell with the workspace as its initial directory.

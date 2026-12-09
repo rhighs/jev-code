@@ -2,6 +2,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use clap::Parser;
+use jev_core::providers::ProviderKind;
 
 pub const HELP: &str = include_str!("help.txt");
 
@@ -16,6 +17,10 @@ pub struct Args {
     pub version: bool,
     #[arg(long)]
     pub workspace: Option<PathBuf>,
+    #[arg(long, value_parser = parse_provider)]
+    pub provider: Option<ProviderKind>,
+    #[arg(long)]
+    pub model: Option<String>,
     #[arg(long)]
     pub yes: bool,
     #[arg(long, short = 'p')]
@@ -53,6 +58,14 @@ pub struct Args {
     #[arg(long)]
     pub resume: Option<String>,
     pub words: Vec<String>,
+}
+
+pub fn parse_provider(text: &str) -> Result<ProviderKind, String> {
+    ProviderKind::parse(text).ok_or_else(|| {
+        format!(
+            "Unknown provider \"{text}\". Valid providers: typesafe, openai, gemini, cloudflare, openai-compat."
+        )
+    })
 }
 
 pub fn positive(text: &str) -> Result<u64, String> {
@@ -198,6 +211,25 @@ mod tests {
                 .validate_modes(false)
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn parses_provider_and_model_flags() -> Result<(), String> {
+        let args = Args::parse_from([
+            "jev-code",
+            "--provider",
+            "openai",
+            "--model",
+            "gpt-6-luna",
+            "task",
+        ])?;
+        assert_eq!(
+            args.provider,
+            Some(jev_core::providers::ProviderKind::OpenAi)
+        );
+        assert_eq!(args.model.as_deref(), Some("gpt-6-luna"));
+        assert!(Args::parse_from(["jev-code", "--provider", "bogus"]).is_err());
         Ok(())
     }
 }

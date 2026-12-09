@@ -7,11 +7,12 @@ use jev_core::Error;
 use jev_core::Result;
 use jev_core::eval;
 use jev_core::eval::EvalRecord;
+use jev_core::providers::ProviderKind;
 use jev_core::timing;
 
 use super::Environment;
 
-const HELP: &str = "jev-code eval [task] [--eval-out <dir>] [--search-width <n>]
+const HELP: &str = "jev-code eval [task] [--eval-out <dir>] [--search-width <n>] [--provider <name>] [--model <id>]
 jev-code eval list
 jev-code eval compare <a.json> <b.json>
 
@@ -28,6 +29,10 @@ struct Args {
     out: Option<PathBuf>,
     #[arg(long, value_parser = super::args::positive)]
     search_width: Option<u64>,
+    #[arg(long, value_parser = super::args::parse_provider)]
+    provider: Option<ProviderKind>,
+    #[arg(long)]
+    model: Option<String>,
     words: Vec<String>,
 }
 
@@ -76,7 +81,9 @@ pub async fn run(argv: &[String], environment: &Environment) -> Result<u8> {
     if width > 8 {
         return Err(Error::failed("--search-width must be 1-8."));
     }
-    let provider = environment.provider(false).await?;
+    let (provider, _, _) = environment
+        .provider_for(args.provider, args.model, false)
+        .await?;
     writeln!(
         std::io::stderr(),
         "eval runs unattended: agent Bash executes on this host without confirmation."
