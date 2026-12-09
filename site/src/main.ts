@@ -1,85 +1,12 @@
 import './style.css';
-import { imageRenderer, mountShader } from './shader';
-import decisionField from './shaders/decision-field.glsl?raw';
-import footerFlow from './shaders/footer-flow.glsl?raw';
-import ditherFade from './shaders/dither-fade.glsl?raw';
 
-const base = import.meta.env.BASE_URL;
 const reduceMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
-const narrow = window.matchMedia('(max-width: 760px)').matches;
-
-const heroCanvas = document.querySelector<HTMLCanvasElement>('canvas[data-shader="hero"]');
-if (heroCanvas) {
-  mountShader(heroCanvas, decisionField, {
-    uniforms: narrow
-      ? { u_bg: '#140A12', u_ink: '#E23FB0', u_pixel: 3, u_scale: 1.6, u_fx: 0.22, u_fy: 0.86, u_spread: 0.3, u_seed: 3 }
-      : { u_bg: '#140A12', u_ink: '#E23FB0', u_pixel: 4, u_scale: 2.2, u_fx: 0.8, u_fy: 0.72, u_spread: 0.44, u_seed: 3 },
-    pixelUniforms: ['u_pixel'],
-  });
-}
-
-const footerCanvas = document.querySelector<HTMLCanvasElement>('canvas[data-shader="footer"]');
-if (footerCanvas) {
-  mountShader(footerCanvas, footerFlow, {
-    uniforms: {
-      u_bg: '#140A12',
-      u_ink: '#371030',
-      u_pixel: 5,
-      u_scale: 2.2,
-      u_intensity: 1.25,
-    },
-    pixelUniforms: ['u_pixel'],
-  });
-}
-
-const wordmark = document.querySelector<HTMLElement>('.wordmark');
-if (wordmark) {
-  const render = imageRenderer(ditherFade, {
-    uniforms: { u_ink: '#E23FB0', u_pixel: narrow ? 3 : 6, u_start: -0.05, u_end: 0.8, u_grain: 0.2 },
-    pixelUniforms: ['u_pixel'],
-  });
-  let painted = 0;
-
-  const paint = (): void => {
-    const { width, height } = wordmark.getBoundingClientRect();
-    const rounded = Math.round(width);
-    if (rounded === painted || width === 0) {
-      return;
-    }
-
-    painted = rounded;
-    const image = render(width, height);
-    if (!image) {
-      return;
-    }
-
-    wordmark.style.setProperty('--wordmark-bg', `url("${image}")`);
-    wordmark.classList.add('is-dithered');
-  };
-
-  void document.fonts.ready.then(paint);
-
-  let resizeTimer = 0;
-  window.addEventListener('resize', () => {
-    window.clearTimeout(resizeTimer);
-    resizeTimer = window.setTimeout(paint, 150);
-  });
-}
-
-for (const item of document.querySelectorAll<HTMLLIElement>('#languages-list [data-lang]')) {
-  const file = item.dataset.lang;
-  const logo = item.querySelector<HTMLElement>('.languages-logo');
-  if (file && logo) {
-    logo.style.setProperty('--logo', `url("${base}logos/${file}.svg")`);
-  }
-}
-
 const copyStatus = document.getElementById('copy-status');
 
 for (const button of document.querySelectorAll<HTMLButtonElement>('[data-copy]')) {
   const sourceId = button.dataset.copy ?? '';
   const source = document.getElementById(sourceId);
-  const label = button.querySelector('.install-label');
+  const label = button.querySelector('.copy-label');
   let resetTimer = 0;
 
   button.addEventListener('click', async () => {
@@ -112,15 +39,15 @@ for (const button of document.querySelectorAll<HTMLButtonElement>('[data-copy]')
   });
 }
 
-type StepKind = 'prompt' | 'meta' | 'decision' | 'card' | 'output' | 'summary';
+type StepKind = 'prompt' | 'meta' | 'tool' | 'output' | 'permission' | 'done';
 
 const delayByKind: Record<StepKind, number> = {
-  prompt: 0,
-  meta: 180,
-  decision: 85,
-  card: 190,
-  output: 120,
-  summary: 120,
+  prompt: 420,
+  meta: 240,
+  tool: 280,
+  output: 200,
+  permission: 520,
+  done: 260,
 };
 
 const isStepKind = (value: string | undefined): value is StepKind =>
@@ -130,23 +57,10 @@ const sessionEl = document.getElementById('session');
 const controlButton = document.querySelector<HTMLButtonElement>('#session-control');
 
 if (sessionEl) {
-  const codeEl = sessionEl.querySelector('code');
-  const rows = Array.from(sessionEl.querySelectorAll<HTMLSpanElement>('.line')).map((el) => ({
-    kind: isStepKind(el.dataset.kind) ? el.dataset.kind : ('summary' as StepKind),
+  const steps = Array.from(sessionEl.querySelectorAll<HTMLElement>('.tui-step')).map((el) => ({
+    kind: isStepKind(el.dataset.kind) ? el.dataset.kind : ('done' as StepKind),
     el,
   }));
-
-  const cursorLine = document.createElement('span');
-  cursorLine.className = 'line';
-  const cursor = document.createElement('span');
-  cursor.className = 'cursor';
-  cursor.setAttribute('aria-hidden', 'true');
-  cursorLine.append(cursor);
-  codeEl?.append(cursorLine);
-
-  const promptRow = rows.find((entry) => entry.kind === 'prompt');
-  const promptLength = promptRow?.el.textContent?.length ?? 72;
-  sessionEl.style.setProperty('--prompt-steps', String(promptLength));
 
   let runId = 0;
   let stepTimer = 0;
@@ -160,20 +74,18 @@ if (sessionEl) {
     }
 
     controlButton.hidden = reduceMotionQuery.matches;
-    controlButton.textContent = isPlaying ? 'Pause' : 'Replay';
+    controlButton.textContent = isPlaying ? 'Stop' : 'Replay';
   };
 
   const showAllStatic = (): void => {
     runId += 1;
     window.clearTimeout(stepTimer);
     playing = false;
-    sessionEl.classList.remove('is-playing');
 
-    for (const row of rows) {
-      row.el.classList.remove('is-hidden', 'is-typing', 'is-in');
+    for (const step of steps) {
+      step.el.classList.remove('is-hidden', 'is-in');
     }
 
-    cursorLine.classList.remove('is-hidden', 'is-in');
     setControlState(false);
   };
 
@@ -199,52 +111,28 @@ if (sessionEl) {
     const activeRun = runId;
     window.clearTimeout(stepTimer);
     playing = true;
-    sessionEl.classList.add('is-playing');
     setControlState(true);
 
-    for (const row of rows) {
-      row.el.classList.remove('is-typing', 'is-in');
-      row.el.classList.add('is-hidden');
+    for (const step of steps) {
+      step.el.classList.remove('is-in');
+      step.el.classList.add('is-hidden');
     }
 
-    cursorLine.classList.remove('is-in');
-    cursorLine.classList.add('is-hidden');
-
-    for (const row of rows) {
+    for (const step of steps) {
       if (activeRun !== runId) {
         return;
       }
 
-      if (row.kind === 'prompt') {
-        void row.el.offsetWidth;
-        row.el.classList.remove('is-hidden');
-        row.el.classList.add('is-typing');
-        const keepGoing = await waitStep(1400, activeRun);
-        if (!keepGoing) {
-          return;
-        }
-
-        continue;
-      }
-
-      const keepGoing = await waitStep(delayByKind[row.kind], activeRun);
+      const keepGoing = await waitStep(delayByKind[step.kind], activeRun);
       if (!keepGoing) {
         return;
       }
 
-      row.el.classList.remove('is-hidden');
-      row.el.classList.add('is-in');
+      step.el.classList.remove('is-hidden');
+      step.el.classList.add('is-in');
     }
 
-    const keepGoing = await waitStep(140, activeRun);
-    if (!keepGoing) {
-      return;
-    }
-
-    cursorLine.classList.remove('is-hidden');
-    cursorLine.classList.add('is-in');
     playing = false;
-    sessionEl.classList.remove('is-playing');
     setControlState(false);
   };
 
@@ -281,7 +169,7 @@ if (sessionEl) {
           }
         }
       },
-      { threshold: 0.2 },
+      { threshold: 0.25 },
     );
     observer.observe(sessionEl);
   }
