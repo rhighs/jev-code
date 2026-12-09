@@ -9,7 +9,8 @@ use crate::decisions::Criteria;
 use crate::signal::Signal;
 
 pub const DEFAULT_BASE_URL: &str = "https://api.typesafe.ai";
-const DEFAULT_MODEL: &str = "jev-latest";
+pub const DEFAULT_MODEL: &str = "jev-latest";
+pub(crate) const DEFAULT_TIMEOUT_MS: u64 = 10_000;
 const MAX_RAW_BODY_IN_MESSAGE: usize = 200;
 const MAX_RETRIES: u32 = 2;
 const BACKOFF_INITIAL_MS: u64 = 500;
@@ -85,7 +86,7 @@ impl fmt::Debug for TypeSafeClient {
     }
 }
 
-fn http_client() -> Result<reqwest::Client, ApiError> {
+pub(crate) fn http_client() -> Result<reqwest::Client, ApiError> {
     let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let tls = rustls::ClientConfig::builder()
         .with_root_certificates(roots)
@@ -94,6 +95,30 @@ fn http_client() -> Result<reqwest::Client, ApiError> {
         .tls_backend_preconfigured(tls)
         .build()
         .map_err(|error| ApiError::Config(error.to_string()))
+}
+
+pub(crate) fn validate_timeout_ms(timeout_ms: Option<u64>) -> Result<u64, ApiError> {
+    let timeout_ms = timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
+    if timeout_ms == 0 {
+        return Err(ApiError::Config(
+            "`timeout_ms` must be a positive number of milliseconds, got 0.".to_owned(),
+        ));
+    }
+    Ok(timeout_ms)
+}
+
+pub(crate) fn sensitive_header(value: &str, message: &str) -> Result<HeaderValue, ApiError> {
+    let mut header =
+        HeaderValue::from_str(value).map_err(|_| ApiError::Config(message.to_owned()))?;
+    header.set_sensitive(true);
+    Ok(header)
+}
+
+pub(crate) fn bearer_header(api_key: &str) -> Result<HeaderValue, ApiError> {
+    sensitive_header(
+        &format!("Bearer {api_key}"),
+        "API key contains invalid HTTP header characters.",
+    )
 }
 
 impl TypeSafeClient {
@@ -106,11 +131,7 @@ impl TypeSafeClient {
                     "No API key was provided. Pass `api_key` in `ClientConfig`.".to_owned(),
                 )
             })?;
-        let mut authorization =
-            HeaderValue::from_str(&format!("Bearer {api_key}")).map_err(|_| {
-                ApiError::Config("API key contains invalid HTTP header characters.".to_owned())
-            })?;
-        authorization.set_sensitive(true);
+        let authorization = bearer_header(&api_key)?;
         let base_url = config
             .base_url
             .unwrap_or_else(|| DEFAULT_BASE_URL.to_owned())
@@ -119,12 +140,7 @@ impl TypeSafeClient {
         let default_model = config
             .default_model
             .unwrap_or_else(|| DEFAULT_MODEL.to_owned());
-        let timeout_ms = config.timeout_ms.unwrap_or(10_000);
-        if timeout_ms == 0 {
-            return Err(ApiError::Config(
-                "`timeout_ms` must be a positive number of milliseconds, got 0.".to_owned(),
-            ));
-        }
+        let timeout_ms = validate_timeout_ms(config.timeout_ms)?;
         Ok(Self {
             authorization,
             base_url,
@@ -144,73 +160,104 @@ impl TypeSafeClient {
         let body = json!({ "state": state, "questions": questions, "model": self.default_model });
         let url = format!("{}/v1/systemone", self.base_url);
         let payload = body.to_string();
-        let mut attempt: u32 = 0;
-        loop {
-            let retries_left = MAX_RETRIES.saturating_sub(attempt);
-            let mut headers = HeaderMap::new();
-            headers.insert(AUTHORIZATION, self.authorization.clone());
-            insert(&mut headers, "accept", "application/json");
-            let agent = format!("jev-code/{}", env!("CARGO_PKG_VERSION"));
-            insert(&mut headers, "user-agent", &agent);
-            insert(&mut headers, "x-typesafe-sdk", &agent);
-            insert(&mut headers, "x-typesafe-runtime", &runtime());
-            insert(&mut headers, "content-type", "application/json");
-            if attempt > 0 {
-                insert(&mut headers, "x-typesafe-retry-count", &attempt.to_string());
-            }
-            let builder = self.http.post(&url).headers(headers).body(payload.clone());
-            match self.attempt(builder, signal).await {
-                Err(error @ (ApiError::Connection(_) | ApiError::Timeout(_)))
-                    if retries_left > 0 =>
-                {
-                    backoff(retry_delay(attempt, None), signal).await?;
+        let agent = format!("jev-code/{}", env!("CARGO_PKG_VERSION"));
+        let runtime_header = runtime();
+        post_json_with_retry(
+            &self.http,
+            &url,
+            &payload,
+            self.timeout_ms,
+            signal,
+            |attempt| {
+                let mut headers = HeaderMap::new();
+                headers.insert(AUTHORIZATION, self.authorization.clone());
+                insert_header(&mut headers, "x-typesafe-sdk", &agent);
+                insert_header(&mut headers, "x-typesafe-runtime", &runtime_header);
+                if attempt > 0 {
+                    insert_header(&mut headers, "x-typesafe-retry-count", &attempt.to_string());
                 }
-                Err(error) => return Err(error),
-                Ok((status, response_headers, text)) => {
-                    if (200..300).contains(&status) {
-                        return Ok(parse_body(&text));
-                    }
-                    if retries_left > 0 && retryable_status(status) {
-                        backoff(retry_delay(attempt, Some(&response_headers)), signal).await?;
-                    } else {
-                        let parsed = parse_body(&text);
-                        return Err(ApiError::Status {
-                            status,
-                            message: describe(status, &parsed, text.is_empty()),
-                        });
-                    }
-                }
-            }
-            attempt += 1;
-        }
+                headers
+            },
+        )
+        .await
     }
+}
 
-    async fn attempt(
-        &self,
-        builder: reqwest::RequestBuilder,
-        signal: &Signal,
-    ) -> Result<(u16, HeaderMap, String), ApiError> {
-        if signal.aborted() {
-            return Err(ApiError::Aborted);
+pub(crate) async fn post_json_with_retry<F>(
+    http: &reqwest::Client,
+    url: &str,
+    payload: &str,
+    timeout_ms: u64,
+    signal: &Signal,
+    mut make_headers: F,
+) -> Result<Value, ApiError>
+where
+    F: FnMut(u32) -> HeaderMap,
+{
+    let agent = format!("jev-code/{}", env!("CARGO_PKG_VERSION"));
+    let mut attempt: u32 = 0;
+    loop {
+        let retries_left = MAX_RETRIES.saturating_sub(attempt);
+        let mut headers = make_headers(attempt);
+        headers
+            .entry(HeaderName::from_static("accept"))
+            .or_insert_with(|| HeaderValue::from_static("application/json"));
+        headers
+            .entry(HeaderName::from_static("content-type"))
+            .or_insert_with(|| HeaderValue::from_static("application/json"));
+        if !headers.contains_key("user-agent") {
+            insert_header(&mut headers, "user-agent", &agent);
         }
-        let timeout = Duration::from_millis(self.timeout_ms);
-        let work = async {
-            let response = builder
-                .send()
-                .await
-                .map_err(|error| ApiError::Connection(format!("Connection error: {error}")))?;
-            let status = response.status().as_u16();
-            let headers = response.headers().clone();
-            let text = response
-                .text()
-                .await
-                .map_err(|error| ApiError::Connection(format!("Connection error: {error}")))?;
-            Ok((status, headers, text))
-        };
-        tokio::select! {
-            () = signal.cancelled() => Err(ApiError::Aborted),
-            result = tokio::time::timeout(timeout, work) => result.unwrap_or(Err(ApiError::Timeout(self.timeout_ms))),
+        let builder = http.post(url).headers(headers).body(payload.to_owned());
+        match send_attempt(builder, timeout_ms, signal).await {
+            Err(error @ (ApiError::Connection(_) | ApiError::Timeout(_))) if retries_left > 0 => {
+                backoff(retry_delay(attempt, None), signal).await?;
+            }
+            Err(error) => return Err(error),
+            Ok((status, response_headers, text)) => {
+                if (200..300).contains(&status) {
+                    return Ok(parse_body(&text));
+                }
+                if retries_left > 0 && retryable_status(status) {
+                    backoff(retry_delay(attempt, Some(&response_headers)), signal).await?;
+                } else {
+                    let parsed = parse_body(&text);
+                    return Err(ApiError::Status {
+                        status,
+                        message: describe(status, &parsed, text.is_empty()),
+                    });
+                }
+            }
         }
+        attempt += 1;
+    }
+}
+
+async fn send_attempt(
+    builder: reqwest::RequestBuilder,
+    timeout_ms: u64,
+    signal: &Signal,
+) -> Result<(u16, HeaderMap, String), ApiError> {
+    if signal.aborted() {
+        return Err(ApiError::Aborted);
+    }
+    let timeout = Duration::from_millis(timeout_ms);
+    let work = async {
+        let response = builder
+            .send()
+            .await
+            .map_err(|error| ApiError::Connection(format!("Connection error: {error}")))?;
+        let status = response.status().as_u16();
+        let headers = response.headers().clone();
+        let text = response
+            .text()
+            .await
+            .map_err(|error| ApiError::Connection(format!("Connection error: {error}")))?;
+        Ok((status, headers, text))
+    };
+    tokio::select! {
+        () = signal.cancelled() => Err(ApiError::Aborted),
+        result = tokio::time::timeout(timeout, work) => result.unwrap_or(Err(ApiError::Timeout(timeout_ms))),
     }
 }
 
@@ -225,7 +272,7 @@ impl DecisionProvider for TypeSafeClient {
     }
 }
 
-fn insert(headers: &mut HeaderMap, name: &'static str, value: &str) {
+pub(crate) fn insert_header(headers: &mut HeaderMap, name: &'static str, value: &str) {
     if let Ok(value) = HeaderValue::from_str(value) {
         headers.insert(HeaderName::from_static(name), value);
     }
@@ -283,7 +330,7 @@ fn retry_after_ms(headers: &HeaderMap) -> Option<u64> {
         .map(|seconds| seconds.saturating_mul(1_000))
 }
 
-fn parse_body(text: &str) -> Value {
+pub(crate) fn parse_body(text: &str) -> Value {
     if text.is_empty() {
         return Value::Null;
     }
@@ -306,14 +353,34 @@ fn extract_message(body: &Value) -> Option<String> {
                 return Some(message.clone());
             }
             match map.get("detail") {
-                Some(Value::String(detail)) => Some(detail.clone()),
-                Some(Value::Object(detail)) => detail
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                Some(Value::Array(errors)) => describe_validation_errors(errors),
-                _ => None,
+                Some(Value::String(detail)) => return Some(detail.clone()),
+                Some(Value::Object(detail)) => {
+                    if let Some(message) = detail.get("message").and_then(Value::as_str) {
+                        return Some(message.to_owned());
+                    }
+                }
+                Some(Value::Array(errors)) => {
+                    if let Some(description) = describe_validation_errors(errors) {
+                        return Some(description);
+                    }
+                }
+                _ => {}
             }
+            if let Some(Value::Array(errors)) = map.get("errors") {
+                let messages: Vec<&str> = errors
+                    .iter()
+                    .filter_map(|item| {
+                        item.get("message")
+                            .and_then(Value::as_str)
+                            .or_else(|| item.as_str())
+                    })
+                    .filter(|message| !message.is_empty())
+                    .collect();
+                if !messages.is_empty() {
+                    return Some(messages.join("; "));
+                }
+            }
+            None
         }
         _ => None,
     }
@@ -349,7 +416,7 @@ fn describe_validation_errors(errors: &[Value]) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("; "))
 }
 
-fn describe(status: u16, body: &Value, empty: bool) -> String {
+pub(crate) fn describe(status: u16, body: &Value, empty: bool) -> String {
     if let Some(detail) = extract_message(body) {
         return format!("{status} {detail}");
     }

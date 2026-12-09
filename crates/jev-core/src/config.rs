@@ -5,16 +5,43 @@ use std::path::{Path, PathBuf};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::terminal;
 use indexmap::IndexMap;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const NO_KEY: &str = "No API key. Run `jev-code login`, or set TYPESAFE_API_KEY.";
 
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderCredentials {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+}
+
+impl ProviderCredentials {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.api_key.is_none()
+            && self.base_url.is_none()
+            && self.model.is_none()
+            && self.account_id.is_none()
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Config {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub providers: IndexMap<String, ProviderCredentials>,
 }
 
 pub fn config_dir(env: &IndexMap<String, String>) -> PathBuf {
@@ -34,6 +61,14 @@ pub fn config_path(env: &IndexMap<String, String>) -> PathBuf {
     config_dir(env).join("config.json")
 }
 
+fn nonempty_string(value: &Value, key: &str) -> Option<String> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
 pub fn read_config(env: &IndexMap<String, String>) -> io::Result<Config> {
     let text = match std::fs::read_to_string(config_path(env)) {
         Ok(text) => text,
@@ -42,12 +77,27 @@ pub fn read_config(env: &IndexMap<String, String>) -> io::Result<Config> {
     };
     let parsed: Value = serde_json::from_str(&text)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let mut providers = IndexMap::new();
+    if let Some(entries) = parsed.get("providers").and_then(Value::as_object) {
+        for (name, entry) in entries {
+            if name.is_empty() || !entry.is_object() {
+                continue;
+            }
+            let credentials = ProviderCredentials {
+                api_key: nonempty_string(entry, "apiKey"),
+                base_url: nonempty_string(entry, "baseUrl"),
+                model: nonempty_string(entry, "model"),
+                account_id: nonempty_string(entry, "accountId"),
+            };
+            if !credentials.is_empty() {
+                providers.insert(name.clone(), credentials);
+            }
+        }
+    }
     Ok(Config {
-        api_key: parsed
-            .get("apiKey")
-            .and_then(Value::as_str)
-            .filter(|key| !key.is_empty())
-            .map(str::to_owned),
+        api_key: nonempty_string(&parsed, "apiKey"),
+        default_provider: nonempty_string(&parsed, "defaultProvider"),
+        providers,
     })
 }
 
@@ -146,18 +196,14 @@ where
     if let Some(key) = env.get("TYPESAFE_API_KEY").filter(|key| !key.is_empty()) {
         return Ok(Some(key.clone()));
     }
-    let config = read_config(env)?;
+    let mut config = read_config(env)?;
     if config.api_key.is_some() {
         return Ok(config.api_key);
     }
     let key = ask().await?.filter(|key| !key.is_empty());
     if key.is_some() {
-        write_config(
-            &Config {
-                api_key: key.clone(),
-            },
-            env,
-        )?;
+        config.api_key.clone_from(&key);
+        write_config(&config, env)?;
     }
     Ok(key)
 }
@@ -172,8 +218,8 @@ mod tests {
     use indexmap::IndexMap;
 
     use super::{
-        Config, config_dir, config_path, read_config, resolve_api_key, write_config,
-        write_secret_json,
+        Config, ProviderCredentials, config_dir, config_path, read_config, resolve_api_key,
+        write_config, write_secret_json,
     };
 
     fn env(root: &Path) -> IndexMap<String, String> {
@@ -192,6 +238,7 @@ mod tests {
         assert_eq!(read_config(&env)?, Config::default());
         let config = Config {
             api_key: Some("k1".to_owned()),
+            ..Config::default()
         };
         let path = write_config(&config, &env)?;
         assert_eq!(path, config_path(&env));
@@ -209,6 +256,7 @@ mod tests {
         write_config(
             &Config {
                 api_key: Some("k2".to_owned()),
+                ..Config::default()
             },
             &env,
         )?;
@@ -283,6 +331,62 @@ mod tests {
         let directory_env = self::env(&root.path().join("directory"));
         std::fs::create_dir_all(config_path(&directory_env))?;
         assert!(read_config(&directory_env).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn multi_provider_config_round_trips_and_preserves_legacy_api_key() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let env = env(root.path());
+        let mut providers = IndexMap::new();
+        providers.insert(
+            "openai".to_owned(),
+            ProviderCredentials {
+                api_key: Some("sk-openai".to_owned()),
+                base_url: Some("https://proxy.example".to_owned()),
+                model: Some("gpt-6-luna".to_owned()),
+                account_id: None,
+            },
+        );
+        providers.insert(
+            "cloudflare".to_owned(),
+            ProviderCredentials {
+                api_key: Some("cf-token".to_owned()),
+                base_url: None,
+                model: Some("@cf/cloudflare/clef-flash".to_owned()),
+                account_id: Some("acct-123".to_owned()),
+            },
+        );
+        let config = Config {
+            api_key: Some("ts-legacy".to_owned()),
+            default_provider: Some("openai".to_owned()),
+            providers,
+        };
+        let path = write_config(&config, &env)?;
+        let raw = std::fs::read_to_string(&path)?;
+        assert!(raw.contains("\"apiKey\": \"ts-legacy\""));
+        assert!(raw.contains("\"defaultProvider\": \"openai\""));
+        assert!(raw.contains("\"accountId\": \"acct-123\""));
+        assert_eq!(read_config(&env)?, config);
+        write_secret_json(
+            &config_path(&env),
+            &serde_json::json!({
+                "apiKey": "ts-only",
+                "defaultProvider": "",
+                "providers": {
+                    "openai": { "apiKey": "", "model": 123 },
+                    "broken": "nope"
+                }
+            }),
+            &env,
+        )?;
+        assert_eq!(
+            read_config(&env)?,
+            Config {
+                api_key: Some("ts-only".to_owned()),
+                ..Config::default()
+            }
+        );
         Ok(())
     }
 }

@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use futures_util::stream::{self, StreamExt, TryStreamExt};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::client::DecisionProvider;
@@ -30,6 +31,34 @@ pub struct DecideResult {
     pub stdout: String,
     pub stderr: String,
     pub code: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecideRequest {
+    pub input: String,
+    pub question: Option<String>,
+    pub choices: Option<Vec<String>>,
+    #[serde(rename = "true")]
+    pub statement: Option<String>,
+    pub threshold: Option<f64>,
+    pub score: Option<String>,
+    pub spec: Option<Vec<Value>>,
+    #[serde(default)]
+    pub lines: bool,
+    #[serde(default)]
+    pub truncate: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecideResponse {
+    pub ok: bool,
+    pub exit_code: usize,
+    pub results: Vec<Value>,
+    pub stdout: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -128,13 +157,10 @@ fn threshold(raw: &Value, flag: &str) -> Result<f64> {
         .ok_or_else(|| Error::failed(format!("{flag} must be a number between 0 and 1.")))
 }
 
-pub fn parse_spec(text: &str) -> Result<Vec<SpecEntry>> {
-    let parsed: Value =
-        serde_json::from_str(text).map_err(|error| Error::failed(error.to_string()))?;
-    let entries = parsed
-        .as_array()
-        .filter(|entries| !entries.is_empty())
-        .ok_or_else(|| Error::failed("--spec must be a non-empty JSON array."))?;
+fn parse_spec_entries(entries: &[Value]) -> Result<Vec<SpecEntry>> {
+    if entries.is_empty() {
+        return Err(Error::failed("--spec must be a non-empty JSON array."));
+    }
     entries
         .iter()
         .enumerate()
@@ -199,6 +225,15 @@ pub fn parse_spec(text: &str) -> Result<Vec<SpecEntry>> {
             }
         })
         .collect()
+}
+
+pub fn parse_spec(text: &str) -> Result<Vec<SpecEntry>> {
+    let parsed: Value =
+        serde_json::from_str(text).map_err(|error| Error::failed(error.to_string()))?;
+    let entries = parsed
+        .as_array()
+        .ok_or_else(|| Error::failed("--spec must be a non-empty JSON array."))?;
+    parse_spec_entries(entries)
 }
 
 fn shrink_text(value: &Value, level: usize) -> Option<Value> {
@@ -292,7 +327,11 @@ async fn ask(root: &Decisions, input: &str, entry: &SpecEntry) -> Result<Answer>
     Ok(Answer { data, value, line })
 }
 
-fn event(data: DecisionEventData, run_id: &str, started: Instant) -> Result<String> {
+fn format_event(
+    data: DecisionEventData,
+    run_id: &str,
+    started: Instant,
+) -> Result<(String, Value)> {
     let event = HarnessEvent {
         body: EventBody::Decision(data),
         run_id: run_id.to_owned(),
@@ -300,9 +339,9 @@ fn event(data: DecisionEventData, run_id: &str, started: Instant) -> Result<Stri
         elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         turn: 0,
     };
-    serde_json::to_string(&event)
-        .map(|text| format!("{text}\n"))
-        .map_err(|error| Error::failed(error.to_string()))
+    let line = serde_json::to_string(&event).map_err(|error| Error::failed(error.to_string()))?;
+    let value = serde_json::from_str(&line).map_err(|error| Error::failed(error.to_string()))?;
+    Ok((format!("{line}\n"), value))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -406,29 +445,141 @@ pub fn parse_decide_args(argv: &[String]) -> Result<ParsedDecide> {
     })
 }
 
-async fn execute(
-    argv: &[String],
+enum ExecutionMode {
+    Choices {
+        question: String,
+        choices: Vec<String>,
+    },
+    True {
+        statement: String,
+        cutoff: f64,
+        has_threshold: bool,
+    },
+    Score {
+        criteria: String,
+    },
+    Spec(Vec<SpecEntry>),
+}
+
+struct ExecutionPlan {
+    mode: ExecutionMode,
+    lines: bool,
+    json: bool,
+    truncate: bool,
+}
+
+struct ExecutionOutput {
+    stdout: String,
+    results: Vec<Value>,
+    code: usize,
+}
+
+fn parse_decide_request(request: &DecideRequest) -> Result<ExecutionPlan> {
+    let modes: Vec<&str> = [
+        request.choices.is_some().then_some("choices"),
+        request.statement.is_some().then_some("true"),
+        request.score.is_some().then_some("score"),
+        request.spec.is_some().then_some("spec"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if modes.len() != 1 {
+        return Err(Error::failed(
+            "Use exactly one of choices, true, score, or spec.",
+        ));
+    }
+    let mode = modes[0];
+    if mode == "choices" {
+        if request.question.as_deref().is_none_or(str::is_empty) {
+            return Err(Error::failed("--choices needs one question."));
+        }
+    } else if request.question.is_some() {
+        return Err(Error::failed(format!(
+            "--{mode} takes no positional question."
+        )));
+    }
+    if request.lines && !matches!(mode, "true" | "score") {
+        return Err(Error::failed("--lines works with --true or --score."));
+    }
+    if request.threshold.is_some() && mode != "true" {
+        return Err(Error::failed("--threshold works with --true."));
+    }
+    let cutoff = match request.threshold {
+        Some(value) if value.is_finite() && (0.0..=1.0).contains(&value) => value,
+        Some(_) => {
+            return Err(Error::failed(
+                "--threshold must be a number between 0 and 1.",
+            ));
+        }
+        None => 0.5,
+    };
+    let execution_mode = match mode {
+        "choices" => {
+            let question = request
+                .question
+                .clone()
+                .ok_or_else(|| Error::failed("--choices needs one question."))?;
+            let raw_choices = request
+                .choices
+                .as_deref()
+                .ok_or_else(|| Error::failed("--choices needs 2 to 100 labels."))?;
+            ExecutionMode::Choices {
+                question,
+                choices: labels(raw_choices)?,
+            }
+        }
+        "true" => {
+            let statement = request
+                .statement
+                .as_deref()
+                .filter(|text| !text.is_empty())
+                .ok_or_else(|| Error::failed("--true needs a statement."))?;
+            ExecutionMode::True {
+                statement: statement.to_owned(),
+                cutoff,
+                has_threshold: request.threshold.is_some(),
+            }
+        }
+        "score" => {
+            let criteria = request
+                .score
+                .as_deref()
+                .filter(|text| !text.is_empty())
+                .ok_or_else(|| Error::failed("--score needs a criterion."))?;
+            ExecutionMode::Score {
+                criteria: criteria.to_owned(),
+            }
+        }
+        _ => {
+            let entries = request
+                .spec
+                .as_deref()
+                .ok_or_else(|| Error::failed("--spec must be a non-empty JSON array."))?;
+            ExecutionMode::Spec(parse_spec_entries(entries)?)
+        }
+    };
+    Ok(ExecutionPlan {
+        mode: execution_mode,
+        lines: request.lines,
+        json: true,
+        truncate: request.truncate,
+    })
+}
+
+async fn execute_plan(
+    plan: ExecutionPlan,
     input: &str,
     provider: Arc<dyn DecisionProvider>,
     stderr: &mut String,
-) -> Result<(String, usize)> {
+) -> Result<ExecutionOutput> {
     let started = Instant::now();
     let id = uuid_v4()?;
-    let parsed = parse_decide_args(argv)?;
-    let spec = match &parsed.mode {
-        DecideMode::Spec { path } => {
-            let text = tokio::fs::read_to_string(path)
-                .await
-                .map_err(|error| Error::failed(error.to_string()))?;
-            parse_spec(&text)?
-        }
-        _ => Vec::new(),
-    };
-    let question = match &parsed.mode {
-        DecideMode::Choices { question, .. } => question.as_str(),
-        DecideMode::True { statement, .. } => statement.as_str(),
-        DecideMode::Score { criteria } => criteria.as_str(),
-        DecideMode::Spec { .. } => "",
+    let question = match &plan.mode {
+        ExecutionMode::Choices { question, .. } => question.as_str(),
+        ExecutionMode::True { statement, .. } => statement.as_str(),
+        ExecutionMode::Score { criteria } => criteria.as_str(),
+        ExecutionMode::Spec(_) => "",
     };
     let (context, trimmed) = decision_context::build_decision_context(
         &[ContextPart {
@@ -445,7 +596,7 @@ async fn execute(
         .and_then(Value::as_str)
         .unwrap_or_default();
     if !trimmed.is_empty() {
-        if !parsed.truncate {
+        if !plan.truncate {
             return Err(Error::failed(format!(
                 "input is {} bytes; only {} fit. Pass --truncate to decide on the head alone.",
                 input.len(),
@@ -454,16 +605,16 @@ async fn execute(
         }
         let _ = writeln!(stderr, "input truncated to {} bytes", text.len());
     }
-    let lines: Vec<&str> = if parsed.lines {
+    let lines: Vec<&str> = if plan.lines {
         text.split('\n')
             .filter(|line| !line.trim().is_empty())
             .collect()
     } else {
         Vec::new()
     };
-    let count = if parsed.lines {
+    let count = if plan.lines {
         lines.len()
-    } else if matches!(parsed.mode, DecideMode::Spec { .. }) {
+    } else if let ExecutionMode::Spec(spec) = &plan.mode {
         spec.len()
     } else {
         1
@@ -477,8 +628,8 @@ async fn execute(
         RunContext::new(),
         None,
     );
-    let (cutoff, has_threshold, is_true, entry) = match &parsed.mode {
-        DecideMode::Choices { question, choices } => (
+    let (cutoff, has_threshold, is_true, entry) = match &plan.mode {
+        ExecutionMode::Choices { question, choices } => (
             0.5,
             false,
             false,
@@ -487,7 +638,7 @@ async fn execute(
                 choices: choices.clone(),
             }),
         ),
-        DecideMode::True {
+        ExecutionMode::True {
             statement,
             cutoff,
             has_threshold,
@@ -500,7 +651,7 @@ async fn execute(
                 threshold: None,
             }),
         ),
-        DecideMode::Score { criteria } => (
+        ExecutionMode::Score { criteria } => (
             0.5,
             false,
             false,
@@ -508,11 +659,12 @@ async fn execute(
                 criteria: criteria.clone(),
             }),
         ),
-        DecideMode::Spec { .. } => (0.5, false, false, None),
+        ExecutionMode::Spec(_) => (0.5, false, false, None),
     };
     let mut out = String::new();
+    let mut results = Vec::new();
     let mut code = 0;
-    if parsed.lines {
+    if plan.lines {
         let entry = entry
             .as_ref()
             .ok_or_else(|| Error::failed("Missing line mode."))?;
@@ -542,13 +694,15 @@ async fn execute(
                 continue;
             }
             answer.data.line = Some(line.to_owned());
-            if parsed.json {
-                out.push_str(&event(answer.data, &id, started)?);
+            if plan.json {
+                let (encoded, parsed_value) = format_event(answer.data, &id, started)?;
+                out.push_str(&encoded);
+                results.push(parsed_value);
             } else {
                 let _ = writeln!(out, "{value:.2}\t{line}");
             }
         }
-    } else if matches!(parsed.mode, DecideMode::Spec { .. }) {
+    } else if let ExecutionMode::Spec(spec) = &plan.mode {
         let root_ref = &root;
         let answers: Vec<Answer> =
             stream::iter(spec.iter().map(|entry| ask(root_ref, text, entry)))
@@ -556,8 +710,10 @@ async fn execute(
                 .try_collect()
                 .await?;
         for answer in answers {
-            if parsed.json {
-                out.push_str(&event(answer.data, &id, started)?);
+            if plan.json {
+                let (encoded, parsed_value) = format_event(answer.data, &id, started)?;
+                out.push_str(&encoded);
+                results.push(parsed_value);
             } else {
                 let _ = writeln!(out, "{}", answer.line);
             }
@@ -591,13 +747,60 @@ async fn execute(
                 format!("{value:.2} {}\n", LEVELS[level])
             }
         };
-        if parsed.json {
-            out.push_str(&event(answer.data, &id, started)?);
+        if plan.json {
+            let (encoded, parsed_value) = format_event(answer.data, &id, started)?;
+            out.push_str(&encoded);
+            results.push(parsed_value);
         } else {
             out.push_str(&plain);
         }
     }
-    Ok((out, code))
+    Ok(ExecutionOutput {
+        stdout: out,
+        results,
+        code,
+    })
+}
+
+async fn execute(
+    argv: &[String],
+    input: &str,
+    provider: Arc<dyn DecisionProvider>,
+    stderr: &mut String,
+) -> Result<(String, usize)> {
+    let parsed = parse_decide_args(argv)?;
+    let mode = match parsed.mode {
+        DecideMode::Choices { question, choices } => ExecutionMode::Choices { question, choices },
+        DecideMode::True {
+            statement,
+            cutoff,
+            has_threshold,
+        } => ExecutionMode::True {
+            statement,
+            cutoff,
+            has_threshold,
+        },
+        DecideMode::Score { criteria } => ExecutionMode::Score { criteria },
+        DecideMode::Spec { path } => {
+            let text = tokio::fs::read_to_string(path)
+                .await
+                .map_err(|error| Error::failed(error.to_string()))?;
+            ExecutionMode::Spec(parse_spec(&text)?)
+        }
+    };
+    let output = execute_plan(
+        ExecutionPlan {
+            mode,
+            lines: parsed.lines,
+            json: parsed.json,
+            truncate: parsed.truncate,
+        },
+        input,
+        provider,
+        stderr,
+    )
+    .await?;
+    Ok((output.stdout, output.code))
 }
 
 pub async fn run_decide(
@@ -623,13 +826,51 @@ pub async fn run_decide(
     }
 }
 
+pub async fn decide_structured(
+    request: DecideRequest,
+    provider: Arc<dyn DecisionProvider>,
+) -> DecideResponse {
+    let plan = match parse_decide_request(&request) {
+        Ok(plan) => plan,
+        Err(error) => {
+            return DecideResponse {
+                ok: false,
+                exit_code: FAIL,
+                results: Vec::new(),
+                stdout: String::new(),
+                error: Some(error.to_string()),
+            };
+        }
+    };
+    let mut stderr = String::new();
+    match execute_plan(plan, &request.input, provider, &mut stderr).await {
+        Ok(output) => DecideResponse {
+            ok: true,
+            exit_code: output.code,
+            results: output.results,
+            stdout: output.stdout,
+            error: None,
+        },
+        Err(error) => DecideResponse {
+            ok: false,
+            exit_code: FAIL,
+            results: Vec::new(),
+            stdout: String::new(),
+            error: Some(error.to_string()),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
     use serde_json::{Value, json};
 
-    use super::{DecideResult, FAIL, parse_decide_args, parse_spec, run_decide};
+    use super::{
+        DecideRequest, DecideResult, FAIL, decide_structured, parse_decide_args, parse_spec,
+        run_decide,
+    };
     use crate::client::{ApiError, DecisionProvider};
     use crate::decisions::State;
     use crate::grid::MAX_GRID_REQUEST_BYTES;
@@ -966,6 +1207,203 @@ mod tests {
         assert_eq!(
             result.stderr,
             format!("input truncated to {} bytes\n", sent.len())
+        );
+    }
+
+    #[tokio::test]
+    async fn structured_decide_covers_choices_truth_score_lines_and_spec_without_temp_files() {
+        let choice_req: DecideRequest = serde_json::from_value(json!({
+            "input": "text",
+            "question": "pick",
+            "choices": ["a", "b", "c"]
+        }))
+        .unwrap();
+        let choice = decide_structured(choice_req, fake("b", 0.93)).await;
+        assert!(choice.ok);
+        assert_eq!(choice.exit_code, 1);
+        assert_eq!(choice.error, None);
+        assert_eq!(choice.results.len(), 1);
+        assert_eq!(choice.results[0]["type"], "decision");
+        assert_eq!(choice.results[0]["data"]["choice"], "b");
+        assert_eq!(choice.results[0]["data"]["confidence"], 0.93);
+        assert_eq!(choice.results[0]["data"]["field"], "stdin");
+        assert_eq!(parsed(&choice.stdout), choice.results[0]);
+        let encoded = serde_json::to_value(&choice).unwrap();
+        assert_eq!(encoded["exitCode"], 1);
+        assert!(encoded.get("error").is_none());
+
+        let truth_req: DecideRequest = serde_json::from_value(json!({
+            "input": "text",
+            "true": "error",
+            "threshold": 0.95
+        }))
+        .unwrap();
+        let truth = decide_structured(truth_req, fake("yes", 0.93)).await;
+        assert!(truth.ok);
+        assert_eq!(truth.exit_code, 1);
+        assert_eq!(truth.results[0]["data"]["probability"], 0.91);
+
+        let score = decide_structured(
+            DecideRequest {
+                input: "bb".to_owned(),
+                score: Some("relevance".to_owned()),
+                ..DecideRequest::default()
+            },
+            fake("yes", 0.93),
+        )
+        .await;
+        assert!(score.ok);
+        assert_eq!(score.exit_code, 0);
+        assert_eq!(score.results.len(), 1);
+        assert_eq!(score.results[0]["data"]["choice"], "1");
+
+        let lines = decide_structured(
+            DecideRequest {
+                input: "low\nhigh\nmid\n".to_owned(),
+                statement: Some("relevant".to_owned()),
+                threshold: Some(0.5),
+                lines: true,
+                ..DecideRequest::default()
+            },
+            fake("yes", 0.93),
+        )
+        .await;
+        assert!(lines.ok);
+        assert_eq!(lines.exit_code, 0);
+        assert_eq!(lines.results.len(), 2);
+        assert_eq!(lines.results[0]["data"]["line"], "high");
+        assert_eq!(lines.results[1]["data"]["line"], "mid");
+        let stdout_events: Vec<Value> = lines.stdout.lines().map(parsed).collect();
+        assert_eq!(stdout_events, lines.results);
+
+        let spec = decide_structured(
+            DecideRequest {
+                input: "text".to_owned(),
+                spec: Some(vec![
+                    json!({ "question": "Which?", "choices": ["a, b", "c"] }),
+                    json!({ "true": "Python", "threshold": 0.9 }),
+                    json!({ "score": "severity" }),
+                ]),
+                ..DecideRequest::default()
+            },
+            fake("a, b", 0.93),
+        )
+        .await;
+        assert!(spec.ok);
+        assert_eq!(spec.exit_code, 0);
+        assert_eq!(spec.results.len(), 3);
+        assert_eq!(spec.results[0]["data"]["choice"], "a, b");
+        assert_eq!(spec.results[1]["data"]["probability"], 0.91);
+        assert_eq!(spec.results[2]["data"]["choice"], "3");
+    }
+
+    #[tokio::test]
+    async fn structured_decide_reports_validation_truncation_and_provider_errors() {
+        let invalid_cases = vec![
+            DecideRequest::default(),
+            DecideRequest {
+                input: "text".to_owned(),
+                choices: Some(vec!["a".to_owned(), "b".to_owned()]),
+                ..DecideRequest::default()
+            },
+            DecideRequest {
+                input: "text".to_owned(),
+                question: Some("q".to_owned()),
+                statement: Some("x".to_owned()),
+                ..DecideRequest::default()
+            },
+            DecideRequest {
+                input: "text".to_owned(),
+                statement: Some("x".to_owned()),
+                score: Some("y".to_owned()),
+                ..DecideRequest::default()
+            },
+            DecideRequest {
+                input: "text".to_owned(),
+                question: Some("q".to_owned()),
+                choices: Some(vec!["a".to_owned(), "b".to_owned()]),
+                lines: true,
+                ..DecideRequest::default()
+            },
+            DecideRequest {
+                input: "text".to_owned(),
+                statement: Some("x".to_owned()),
+                threshold: Some(2.0),
+                ..DecideRequest::default()
+            },
+            DecideRequest {
+                input: "text".to_owned(),
+                score: Some("x".to_owned()),
+                threshold: Some(0.5),
+                ..DecideRequest::default()
+            },
+            DecideRequest {
+                input: "text".to_owned(),
+                spec: Some(Vec::new()),
+                ..DecideRequest::default()
+            },
+        ];
+        for request in invalid_cases {
+            let response = decide_structured(request, fake("a", 0.93)).await;
+            assert!(!response.ok);
+            assert_eq!(response.exit_code, FAIL);
+            assert!(response.results.is_empty());
+            assert!(response.stdout.is_empty());
+            assert!(response.error.is_some());
+        }
+
+        let oversized = "é".repeat(MAX_GRID_REQUEST_BYTES);
+        let refused = decide_structured(
+            DecideRequest {
+                input: oversized.clone(),
+                question: Some("q".to_owned()),
+                choices: Some(vec!["yes".to_owned(), "no".to_owned()]),
+                ..DecideRequest::default()
+            },
+            fake("yes", 0.93),
+        )
+        .await;
+        assert!(!refused.ok);
+        assert_eq!(refused.exit_code, FAIL);
+        assert!(
+            refused
+                .error
+                .as_deref()
+                .is_some_and(|message| message.contains("Pass --truncate"))
+        );
+
+        let truncated = decide_structured(
+            DecideRequest {
+                input: oversized,
+                question: Some("q".to_owned()),
+                choices: Some(vec!["yes".to_owned(), "no".to_owned()]),
+                truncate: true,
+                ..DecideRequest::default()
+            },
+            fake("yes", 0.93),
+        )
+        .await;
+        assert!(truncated.ok);
+        assert_eq!(truncated.exit_code, 0);
+        assert_eq!(truncated.results.len(), 1);
+
+        let failed = decide_structured(
+            DecideRequest {
+                input: "text".to_owned(),
+                question: Some("q".to_owned()),
+                choices: Some(vec!["yes".to_owned(), "no".to_owned()]),
+                ..DecideRequest::default()
+            },
+            ScriptedProvider::failing(ApiError::Connection("connection refused".to_owned())),
+        )
+        .await;
+        assert!(!failed.ok);
+        assert_eq!(failed.exit_code, FAIL);
+        assert!(
+            failed
+                .error
+                .as_deref()
+                .is_some_and(|message| message.contains("connection refused"))
         );
     }
 }

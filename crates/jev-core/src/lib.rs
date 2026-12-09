@@ -15,6 +15,7 @@ pub mod harness;
 pub mod lang;
 mod pattern;
 pub mod print;
+pub mod providers;
 pub mod python_ast;
 mod python_builder;
 mod python_generation;
@@ -29,6 +30,7 @@ pub mod run_context;
 mod signal;
 mod structured_text;
 mod summary;
+pub mod synth;
 pub mod terminal_style;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;

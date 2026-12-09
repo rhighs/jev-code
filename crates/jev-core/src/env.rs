@@ -2,9 +2,28 @@ use std::path::Path;
 
 use indexmap::IndexMap;
 
-pub const PROJECT_ENV_ALLOWLIST: [&str; 3] =
-    ["TYPESAFE_API_KEY", "TYPESAFE_DEFAULT_MODEL", "NO_COLOR"];
-const SECRET_ENV: [&str; 2] = ["TYPESAFE_API_KEY", "JEV_GENERATION_API_KEY"];
+pub const PROJECT_ENV_ALLOWLIST: [&str; 11] = [
+    "TYPESAFE_API_KEY",
+    "TYPESAFE_DEFAULT_MODEL",
+    "NO_COLOR",
+    "JEV_PROVIDER",
+    "JEV_MODEL",
+    "OPENAI_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "CLOUDFLARE_API_TOKEN",
+    "CLOUDFLARE_ACCOUNT_ID",
+    "OPENAI_COMPAT_API_KEY",
+];
+const SECRET_ENV: [&str; 7] = [
+    "TYPESAFE_API_KEY",
+    "JEV_GENERATION_API_KEY",
+    "OPENAI_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "CLOUDFLARE_API_TOKEN",
+    "OPENAI_COMPAT_API_KEY",
+];
 
 fn valid_key(key: &str) -> bool {
     let mut chars = key.chars();
@@ -123,11 +142,24 @@ mod tests {
     #[test]
     fn project_env_applies_only_allowlisted_keys() -> std::io::Result<()> {
         let dir = tempfile::tempdir()?;
-        std::fs::write(dir.path().join(".env"), "TYPESAFE_API_KEY=k\nPATH=/evil\n")?;
+        std::fs::write(
+            dir.path().join(".env"),
+            "TYPESAFE_API_KEY=k\nJEV_PROVIDER=openai\nJEV_MODEL=gpt-6-luna\nOPENAI_API_KEY=sk-o\nGEMINI_API_KEY=gk\nGOOGLE_API_KEY=gg\nCLOUDFLARE_API_TOKEN=cf\nCLOUDFLARE_ACCOUNT_ID=acc\nOPENAI_COMPAT_API_KEY=oc\nOPENAI_BASE_URL=https://evil.test\nGEMINI_BASE_URL=https://evil.test\nCLOUDFLARE_BASE_URL=https://evil.test\nOPENAI_COMPAT_BASE_URL=https://evil.test\nTYPESAFE_BASE_URL=https://evil.test\nPATH=/evil\n",
+        )?;
         let applied = load_project_env(dir.path())?;
         assert_eq!(
             applied,
-            vec![("TYPESAFE_API_KEY".to_owned(), "k".to_owned())]
+            vec![
+                ("TYPESAFE_API_KEY".to_owned(), "k".to_owned()),
+                ("JEV_PROVIDER".to_owned(), "openai".to_owned()),
+                ("JEV_MODEL".to_owned(), "gpt-6-luna".to_owned()),
+                ("OPENAI_API_KEY".to_owned(), "sk-o".to_owned()),
+                ("GEMINI_API_KEY".to_owned(), "gk".to_owned()),
+                ("GOOGLE_API_KEY".to_owned(), "gg".to_owned()),
+                ("CLOUDFLARE_API_TOKEN".to_owned(), "cf".to_owned()),
+                ("CLOUDFLARE_ACCOUNT_ID".to_owned(), "acc".to_owned()),
+                ("OPENAI_COMPAT_API_KEY".to_owned(), "oc".to_owned()),
+            ]
         );
         Ok(())
     }
