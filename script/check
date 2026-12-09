@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")/.."
 ./script/check-comments
 shellcheck install.sh script/check script/image-smoke.sh
-node --test script/release-prepare.test.mjs
+python3 -m unittest script/release_prepare_test.py
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo deny check

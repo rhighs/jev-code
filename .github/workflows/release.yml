@@ -49,7 +49,7 @@ jobs:
         env:
           REF_NAME: ${{ github.ref_name }}
         shell: bash
-        run: node script/release-prepare.mjs --check-tag "$REF_NAME"
+        run: python3 script/release-prepare.py --check-tag "$REF_NAME"
       - name: Build native binary
         run: cargo build --locked --release -p jev-code
       - name: Smoke the built binary
@@ -92,27 +92,31 @@ jobs:
         shell: bash
         run: |
           sha256sum jev-code-* > SHA256SUMS
-          node - <<'EOF'
-          const fs = require("node:fs");
-          const tag = process.env.REF_NAME;
-          const version = tag.replace(/^v/, "");
-          const lines = fs.readFileSync("SHA256SUMS", "utf8").trim().split(/\r?\n/);
-          const assets = {};
-          for (const line of lines) {
-            const [sha256, rawFile] = line.trim().split(/\s+/);
-            const file = rawFile.replace(/^\*/, "");
-            if (!sha256 || !/^[0-9a-fA-F]{64}$/.test(sha256)) {
-              throw new Error("invalid sha256 line: " + line);
-            }
-            const target = file.replace(/^jev-code-/, "");
-            assets[target] = { file, sha256: sha256.toLowerCase() };
+          python3 - <<'EOF'
+          import datetime
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          tag = os.environ["REF_NAME"]
+          version = tag.removeprefix("v")
+          lines = Path("SHA256SUMS").read_text(encoding="utf-8").strip().splitlines()
+          assets = {}
+          for line in lines:
+              sha256, raw_file = line.strip().split()
+              file = raw_file.lstrip("*")
+              if not re.fullmatch(r"[0-9a-fA-F]{64}", sha256):
+                  raise ValueError(f"invalid sha256 line: {line}")
+              target = file.removeprefix("jev-code-")
+              assets[target] = {"file": file, "sha256": sha256.lower()}
+          pub_date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          manifest = {
+              "version": version,
+              "tag": tag,
+              "pub_date": pub_date,
+              "assets": assets,
           }
-          const manifest = {
-            version,
-            tag,
-            pub_date: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
-            assets,
-          };
-          fs.writeFileSync("latest.json", JSON.stringify(manifest, null, 2) + "\n");
+          Path("latest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
           EOF
           gh release create "$REF_NAME" jev-code-* SHA256SUMS latest.json --generate-notes --verify-tag

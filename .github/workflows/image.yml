@@ -7,7 +7,7 @@ on:
       - .dockerignore
       - compose.yml
       - script/image-smoke.sh
-      - script/release-prepare.mjs
+      - script/release-prepare.py
       - crates/**
       - Cargo.toml
       - Cargo.lock
@@ -65,13 +65,16 @@ jobs:
       - name: Check the tag matches the workspace version
         env:
           REF_NAME: ${{ github.ref_name }}
-        run: node script/release-prepare.mjs --check-tag "$REF_NAME"
+        run: python3 script/release-prepare.py --check-tag "$REF_NAME"
 
       - name: Log in to GHCR
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTOR: ${{ github.actor }}
         run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+
+      - name: Set up Docker Buildx
+        run: docker buildx create --name multiarch --driver docker-container --use --bootstrap
 
       - name: Build and push by digest
         env:
