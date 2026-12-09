@@ -2,6 +2,20 @@
 
 All notable changes to jev-code. Generated from conventional commits with `git-cliff -o CHANGELOG.md`.
 
+## [0.6.1] - 2026-12-09
+
+### Features
+
+- **site:** Redesign with dithered WebGL shaders, real GIF demos, and responsive mobile nav
+
+### Build and CI
+
+- **release:** Bootstrap buildx container driver and move release scripts to python3 and bun
+
+### Chores
+
+- **core:** Drop node/npm/npx refs, use bun and gpt-6.2-sol, refresh session gif
+- **release:** Prepare 0.6.1
 ## [0.6.0] - 2026-12-09
 
 ### Features
@@ -14,6 +28,7 @@ All notable changes to jev-code. Generated from conventional commits with `git-c
 ### Documentation
 
 - Document multi-provider backends, agent synth CLI, and Docker MCP gateway
+- **release:** Update changelog for 0.6.0
 
 ### Chores
 
