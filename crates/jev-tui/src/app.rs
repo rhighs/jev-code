@@ -986,6 +986,7 @@ pub fn run(
         if let Some(until_notice) = app.time_until_notice_expiry(now) {
             wait = wait.min(until_notice);
         }
+        wait = wait.max(Duration::from_millis(1));
 
         if event::poll(wait)? {
             let mut should_exit = false;
@@ -1029,7 +1030,7 @@ pub fn run(
                         break;
                     }
                 }
-                if !event::poll(Duration::ZERO)? {
+                if !event::poll(Duration::from_micros(200))? {
                     break;
                 }
             }
