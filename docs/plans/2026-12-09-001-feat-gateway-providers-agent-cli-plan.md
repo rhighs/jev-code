@@ -4,7 +4,7 @@ Tracks Endurance missions `MIS-330`, `MIS-331`, `MIS-332`, and `MIS-333` on boar
 
 ## Requirements
 
-- **REQ-01 (Orb removal):** Remove the Plasma animated orb from `crates/jev-tui`, `site/`, DesignKit (`branch-landing`), and `docs/media/session.gif`, replacing it with a compact typographic `jev-code` header with zero idle redraw ticks.
+- **REQ-01 (Orb removal):** Remove the Plasma animated orb from `crates/jev-tui` and `docs/media/session.gif`, replacing it with a compact typographic `jev-code` header with zero idle redraw ticks.
 - **REQ-02 (Superaligned release model):** Use one SemVer version in root `[workspace.package]` enforced by `script/release-prepare.mjs` (`--current`, `--check-tag`, `<X.Y.Z>`), conventional-commit changelog via `cliff.toml` + `git-cliff`, `RELEASING.md`, binary smoke tests, and `SHA256SUMS` + `latest.json` release assets.
 - **REQ-03 (Unified provider layer):** Abstract `DecisionProvider` behind `ProviderKind` (`typesafe`, `openai`, `gemini`, `cloudflare`, `openai-compat`) selectable via `--provider`, `--model`, environment variables, and per-provider credentials in `~/.config/jev-code/config.json` (mode `600`). Keep TypeSafe Jev (`typesafe`) as default.
 - **REQ-04 (OpenAI Decisions API):** Support `POST https://api.openai.com/v1/decisions` (`gpt-6-luna`, `OPENAI_API_KEY`), mapping internal `choice`/`noul`/`score` questions to OpenAI `choice`/`predicate`/`score` and normalizing responses to the internal answer contract.

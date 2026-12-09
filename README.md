@@ -1,4 +1,4 @@
-<p align="center"><img src="site/public/logo-mark.png" alt="jev-code" width="148"></p>
+<p align="center"><img src="docs/media/logo-mark.png" alt="jev-code" width="148"></p>
 
 <p align="center">
   <b>jev-code</b><br>
@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="#install">Install</a> | <a href="#quickstart">Quickstart</a> | <a href="#gateway-and-mcp">Gateway</a> | <a href="docs/guide.md">Guide</a> | <a href="https://rhighs.github.io/jev-code/">Site</a>
+  <a href="#install">Install</a> | <a href="#quickstart">Quickstart</a> | <a href="#gateway-and-mcp">Gateway</a> | <a href="docs/guide.md">Guide</a>
 </p>
 
 <p align="center"><img src="docs/media/session.gif" alt="jev-code interactive session" width="920"></p>
