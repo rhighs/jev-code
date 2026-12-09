@@ -1,0 +1,16 @@
+# Plan: Multi-provider decision gateway, agent-callable synthesis CLI, and versioning
+
+Tracks Endurance missions `MIS-330`, `MIS-331`, `MIS-332`, and `MIS-333` on board `jev-code`.
+
+## Requirements
+
+- **REQ-01 (Orb removal):** Remove the Plasma animated orb from `crates/jev-tui`, `site/`, DesignKit (`branch-landing`), and `docs/media/session.gif`, replacing it with a compact typographic `jev-code` header with zero idle redraw ticks.
+- **REQ-02 (Superaligned release model):** Use one SemVer version in root `[workspace.package]` enforced by `script/release-prepare.mjs` (`--current`, `--check-tag`, `<X.Y.Z>`), conventional-commit changelog via `cliff.toml` + `git-cliff`, `RELEASING.md`, binary smoke tests, and `SHA256SUMS` + `latest.json` release assets.
+- **REQ-03 (Unified provider layer):** Abstract `DecisionProvider` behind `ProviderKind` (`typesafe`, `openai`, `gemini`, `cloudflare`, `openai-compat`) selectable via `--provider`, `--model`, environment variables, and per-provider credentials in `~/.config/jev-code/config.json` (mode `600`). Keep TypeSafe Jev (`typesafe`) as default.
+- **REQ-04 (OpenAI Decisions API):** Support `POST https://api.openai.com/v1/decisions` (`gpt-6-luna`, `OPENAI_API_KEY`), mapping internal `choice`/`noul`/`score` questions to OpenAI `choice`/`predicate`/`score` and normalizing responses to the internal answer contract.
+- **REQ-05 (Google Gemini Decisions API):** Support `POST https://generativelanguage.googleapis.com/v1beta/decisions` (`gemini-decision-1`, `GEMINI_API_KEY`), mapping `choice` (`criteria`), `noul`, and `score` (`legend`) and normalizing responses.
+- **REQ-06 (Cloudflare Clef & OpenAI-compat):** Support Cloudflare Workers AI (`@cf/cloudflare/clef`, `clef-flash`, `clef-omni`, `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`) and OpenAI-compatible chat/structured-choice fallback (`OPENAI_COMPAT_BASE_URL` + `OPENAI_COMPAT_API_KEY`).
+- **REQ-07 (Agent-callable `synth` CLI):** Add `jev-code synth` for non-interactive, syntax-tree verified code generation across all 9 language adapters (`--lang`, `--file`, `--write`, `--json`, `--context`, stdin prompt). Default mode writes nothing to disk and emits validated code or structured JSON so LLM agents can call `jev-code` as a verified coding co-processor.
+- **REQ-08 (HTTP gateway `serve` + `probe`):** Add `jev-code serve` (`axum`) exposing `GET /healthz`, `GET /readyz`, `GET /v1/ast`, `GET /v1/providers`, `POST /v1/decide`, `POST /v1/synth`, `POST /v1/run`, constant-time Bearer token auth (`JEV_GATEWAY_TOKEN`), per-request provider override, body limits, graceful shutdown, and `jev-code probe` for container healthchecks.
+- **REQ-09 (MCP parity — GEN-EP-012):** Add `jev-code mcp` (JSON-RPC 2.0 over stdio) and `POST /mcp` (Streamable HTTP inside `jev-code serve`) exposing `jev_decide`, `jev_synth`, `jev_ast_list`, `jev_providers_list`, and `jev_run` from the same core handlers, verified with offline CLI/HTTP/MCP parity tests.
+- **REQ-10 (Container gateway):** Ship a hardened multi-stage non-root `Dockerfile` with `python3` and `bash` validators and `jev-code probe` `HEALTHCHECK`, `.dockerignore`, `compose.yml`, `script/image-smoke.sh`, and `.github/workflows/image.yml` publishing multi-arch images to `ghcr.io/rhighs/jev-code:<version>`.

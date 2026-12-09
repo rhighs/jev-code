@@ -168,7 +168,7 @@ def run(binary, root, address, mode):
         assert child.returncode == 0, (child.returncode, terminal)
         assert sent_exit, terminal
         assert b"line-10" in plain, f"Expanded composer did not draw its tenth line: {plain!r}"
-        assert b"jev code" in plain.lower(), plain
+        assert b"jev-code" in plain.lower(), plain
         assert b"completed" in plain.lower(), plain
         assert b"Workspace:" in plain, plain
         if redirected:

@@ -3,9 +3,9 @@ name: Release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: release-${{ github.ref }}
@@ -17,19 +17,26 @@ env:
 jobs:
   build:
     name: Build (${{ matrix.asset }})
+    permissions:
+      contents: read
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         include:
           - runner: macos-latest
             asset: jev-code-darwin-arm64
+            target: darwin-arm64
           - runner: macos-15-intel
             asset: jev-code-darwin-x64
+            target: darwin-x64
           - runner: ubuntu-24.04-arm
             asset: jev-code-linux-arm64
+            target: linux-arm64
           - runner: ubuntu-latest
             asset: jev-code-linux-x64
+            target: linux-x64
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -37,20 +44,23 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: "1.93.1"
-      - name: Check the tag matches Cargo.toml
+      - name: Check the tag matches the workspace version
+        if: github.ref_type == 'tag'
+        env:
+          REF_NAME: ${{ github.ref_name }}
         shell: bash
-        run: |
-          set -euo pipefail
-          version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
-          if [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
-            printf 'tag %s does not match Cargo.toml %s\n' "$GITHUB_REF_NAME" "$version" >&2
-            exit 1
-          fi
+        run: node script/release-prepare.mjs --check-tag "$REF_NAME"
       - name: Build native binary
         run: cargo build --locked --release -p jev-code
+      - name: Smoke the built binary
+        shell: bash
+        run: |
+          ./target/release/jev-code --help >/dev/null
+          ./target/release/jev-code --version
       - name: Name release asset
         env:
           ASSET: ${{ matrix.asset }}
+        shell: bash
         run: |
           mkdir -p dist/release
           cp target/release/jev-code "dist/release/$ASSET"
@@ -62,7 +72,9 @@ jobs:
 
   publish:
     needs: build
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
@@ -71,11 +83,36 @@ jobs:
           pattern: jev-code-*
           path: dist/release
           merge-multiple: true
-      - name: Checksums and publish
+      - name: Checksums, manifest, and publish
         working-directory: dist/release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+        shell: bash
         run: |
           sha256sum jev-code-* > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" jev-code-* SHA256SUMS --generate-notes --verify-tag
+          node - <<'EOF'
+          const fs = require("node:fs");
+          const tag = process.env.REF_NAME;
+          const version = tag.replace(/^v/, "");
+          const lines = fs.readFileSync("SHA256SUMS", "utf8").trim().split(/\r?\n/);
+          const assets = {};
+          for (const line of lines) {
+            const [sha256, rawFile] = line.trim().split(/\s+/);
+            const file = rawFile.replace(/^\*/, "");
+            if (!sha256 || !/^[0-9a-fA-F]{64}$/.test(sha256)) {
+              throw new Error("invalid sha256 line: " + line);
+            }
+            const target = file.replace(/^jev-code-/, "");
+            assets[target] = { file, sha256: sha256.toLowerCase() };
+          }
+          const manifest = {
+            version,
+            tag,
+            pub_date: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+            assets,
+          };
+          fs.writeFileSync("latest.json", JSON.stringify(manifest, null, 2) + "\n");
+          EOF
+          gh release create "$REF_NAME" jev-code-* SHA256SUMS latest.json --generate-notes --verify-tag
