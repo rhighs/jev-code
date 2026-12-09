@@ -887,7 +887,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jev-code"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "clap",
  "futures-util",
@@ -901,7 +901,7 @@ dependencies = [
 
 [[package]]
 name = "jev-core"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "crossterm",
  "futures-util",
@@ -925,7 +925,7 @@ dependencies = [
 
 [[package]]
 name = "jev-tui"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "crossterm",
  "jev-core",
