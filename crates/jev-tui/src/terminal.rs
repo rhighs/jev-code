@@ -1,98 +1,334 @@
-use ratatui::Terminal;
-use ratatui::TerminalOptions;
-use ratatui::Viewport;
-use ratatui::backend::Backend as TerminalBackend;
-use ratatui::backend::ClearType;
-use ratatui::backend::CrosstermBackend;
-use ratatui::backend::WindowSize;
+use crate::layout::MIN_VIEWPORT;
+use crate::link;
+use ratatui::backend::{Backend as TerminalBackend, ClearType, CrosstermBackend, WindowSize};
 use ratatui::buffer::Cell;
-use ratatui::crossterm::event::DisableBracketedPaste;
-use ratatui::crossterm::event::EnableBracketedPaste;
-use ratatui::crossterm::execute;
-use ratatui::crossterm::terminal::disable_raw_mode;
-use ratatui::crossterm::terminal::enable_raw_mode;
-use ratatui::layout::Position;
-use ratatui::layout::Size;
+use ratatui::crossterm::cursor::{Hide, MoveTo, Show};
+use ratatui::crossterm::queue;
+use ratatui::crossterm::style::Print;
+use ratatui::crossterm::terminal::{
+    BeginSynchronizedUpdate, Clear, ClearType as CrosstermClearType, EndSynchronizedUpdate,
+    disable_raw_mode, enable_raw_mode,
+};
+use ratatui::layout::{Position, Size};
 use ratatui::text::Line;
-use ratatui::widgets::Paragraph;
-use ratatui::widgets::Widget;
+use ratatui::widgets::{Paragraph, Widget};
+use ratatui::{Terminal, TerminalOptions, Viewport};
 use std::fmt;
-use std::io;
-use std::io::Stderr;
-use std::io::Write;
-use std::sync::Once;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering;
+use std::io::{self, BufWriter, Stderr, Write};
+use std::sync::{Mutex, Once};
 
-pub const MIN_VIEWPORT: u16 = 4;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScreenMode {
+    #[default]
+    Fullscreen,
+    Inline,
+}
+
+pub const BRACKETED_PASTE_ON: &str = "\x1b[?2004h";
+pub const BRACKETED_PASTE_OFF: &str = "\x1b[?2004l";
+pub const FOCUS_ON: &str = "\x1b[?1004h";
+pub const FOCUS_OFF: &str = "\x1b[?1004l";
+pub const ALT_SCREEN_ON: &str = "\x1b[?1049h";
+pub const ALT_SCREEN_OFF: &str = "\x1b[?1049l";
+pub const CURSOR_ON: &str = "\x1b[?25h";
+pub const CURSOR_OFF: &str = "\x1b[?25l";
 
 const MAX_CURSOR_REPORT_BYTES: usize = 32;
 
-static ACTIVE: AtomicBool = AtomicBool::new(false);
+static ACTIVE: Mutex<Option<Setup>> = Mutex::new(None);
 static HOOK: Once = Once::new();
 
-pub struct Backend {
-    inner: CrosstermBackend<Stderr>,
-    inline_origin: Position,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Setup {
+    pub bracketed_paste: bool,
+    pub focus_events: bool,
+    pub fullscreen: bool,
 }
 
-impl fmt::Debug for Backend {
+impl Setup {
+    pub fn for_mode(mode: ScreenMode) -> Self {
+        Self {
+            bracketed_paste: true,
+            focus_events: true,
+            fullscreen: mode == ScreenMode::Fullscreen,
+        }
+    }
+
+    pub fn startup(&self) -> String {
+        let mut sequence = String::new();
+        if self.fullscreen {
+            sequence.push_str(ALT_SCREEN_ON);
+        }
+        if self.bracketed_paste {
+            sequence.push_str(BRACKETED_PASTE_ON);
+        }
+        if self.focus_events {
+            sequence.push_str(FOCUS_ON);
+        }
+        sequence.push_str(CURSOR_OFF);
+        sequence
+    }
+
+    pub fn restore(&self) -> String {
+        let mut sequence = String::from(CURSOR_ON);
+        if self.focus_events {
+            sequence.push_str(FOCUS_OFF);
+        }
+        if self.bracketed_paste {
+            sequence.push_str(BRACKETED_PASTE_OFF);
+        }
+        if self.fullscreen {
+            sequence.push_str(ALT_SCREEN_OFF);
+        }
+        sequence
+    }
+}
+
+fn is_remote_with(get: &impl Fn(&str) -> Option<String>) -> bool {
+    ["SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT", "MOSH_CONNECTION"]
+        .into_iter()
+        .any(|var| get(var).is_some_and(|value| !value.is_empty()))
+}
+
+fn is_dec_vt(term_lower: &str) -> bool {
+    term_lower
+        .strip_prefix("vt")
+        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+pub fn supports_sync_update(get: &impl Fn(&str) -> Option<String>) -> bool {
+    if is_remote_with(get) {
+        return false;
+    }
+    if get("STY").is_some_and(|v| !v.is_empty())
+        || get("ZELLIJ").is_some_and(|v| !v.is_empty())
+        || get("ZELLIJ_SESSION_NAME").is_some_and(|v| !v.is_empty())
+    {
+        return false;
+    }
+    let term = get("TERM").unwrap_or_default();
+    let term_lower = term.trim().to_ascii_lowercase();
+    !(matches!(term_lower.as_str(), "dumb" | "linux" | "vt")
+        || is_dec_vt(&term_lower)
+        || term_lower.starts_with("screen"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Batch {
+    Off,
+    Armed,
+    Open,
+}
+
+pub struct FrameBackend<W: Write> {
+    inner: CrosstermBackend<W>,
+    batch: Batch,
+    frame_bytes: Vec<u8>,
+    sync_update: bool,
+    cursor_hidden: bool,
+    restoring: bool,
+    frame_size: Option<Size>,
+    inline_origin: Option<Position>,
+}
+
+impl<W: Write> fmt::Debug for FrameBackend<W> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Backend")
+        f.debug_struct("FrameBackend")
+            .field("batch", &self.batch)
+            .field("sync_update", &self.sync_update)
             .field("inline_origin", &self.inline_origin)
             .finish_non_exhaustive()
     }
 }
 
-impl Backend {
-    fn new(stderr: Stderr, inline_origin: Position) -> Self {
+impl<W: Write> FrameBackend<W> {
+    pub fn new(writer: W) -> Self {
         Self {
-            inner: CrosstermBackend::new(stderr),
-            inline_origin,
+            inner: CrosstermBackend::new(writer),
+            batch: Batch::Off,
+            frame_bytes: Vec::new(),
+            sync_update: true,
+            cursor_hidden: false,
+            restoring: false,
+            frame_size: None,
+            inline_origin: None,
         }
+    }
+
+    pub fn with_sync_update(mut self, sync_update: bool) -> Self {
+        self.sync_update = sync_update;
+        self
+    }
+
+    pub fn begin_frame(&mut self) {
+        self.batch = Batch::Armed;
+    }
+
+    pub fn end_frame(&mut self) -> io::Result<()> {
+        let open = self.batch == Batch::Open;
+        self.batch = Batch::Off;
+        if open {
+            if self.sync_update {
+                queue!(self.frame_bytes, EndSynchronizedUpdate)?;
+            }
+            self.inner.write_all(&self.frame_bytes)?;
+            TerminalBackend::flush(&mut self.inner)?;
+        }
+        Ok(())
+    }
+
+    fn output(&mut self) -> CrosstermBackend<&mut dyn Write> {
+        if self.batch == Batch::Open {
+            CrosstermBackend::new(&mut self.frame_bytes)
+        } else {
+            CrosstermBackend::new(&mut self.inner)
+        }
+    }
+
+    fn draw_links(&mut self, cells: Vec<(u16, u16, &Cell)>) -> io::Result<()> {
+        let mut output = self.output();
+        let mut run: Vec<(u16, u16, Cell)> = Vec::new();
+        let mut open: Option<String> = None;
+        for (x, y, cell) in cells {
+            let (text, url) = link::split(cell.symbol());
+            if url != open {
+                output.draw(run.iter().map(|(x, y, cell)| (*x, *y, cell)))?;
+                run.clear();
+                write!(output, "\x1b]8;;{}\x1b\\", url.as_deref().unwrap_or(""))?;
+                open = url;
+            }
+            let mut cell = cell.clone();
+            cell.set_symbol(text);
+            run.push((x, y, cell));
+        }
+        output.draw(run.iter().map(|(x, y, cell)| (*x, *y, cell)))?;
+        if open.is_some() {
+            write!(output, "\x1b]8;;\x1b\\")?;
+        }
+        Ok(())
+    }
+
+    fn open(&mut self) -> io::Result<()> {
+        if self.batch == Batch::Armed {
+            self.frame_bytes.clear();
+            self.batch = Batch::Open;
+            if self.sync_update {
+                queue!(self.frame_bytes, BeginSynchronizedUpdate)?;
+            }
+        }
+        Ok(())
     }
 }
 
-impl TerminalBackend for Backend {
+fn crossterm_clear_type(clear_type: ClearType) -> CrosstermClearType {
+    match clear_type {
+        ClearType::All => CrosstermClearType::All,
+        ClearType::AfterCursor => CrosstermClearType::FromCursorDown,
+        ClearType::BeforeCursor => CrosstermClearType::FromCursorUp,
+        ClearType::CurrentLine => CrosstermClearType::CurrentLine,
+        ClearType::UntilNewLine => CrosstermClearType::UntilNewLine,
+    }
+}
+
+impl<W: Write> TerminalBackend for FrameBackend<W> {
     type Error = io::Error;
 
     fn draw<'a, I>(&mut self, content: I) -> io::Result<()>
     where
         I: Iterator<Item = (u16, u16, &'a Cell)>,
     {
-        self.inner.draw(content)
+        let cells: Vec<(u16, u16, &Cell)> = content.collect();
+        if cells.is_empty() {
+            return Ok(());
+        }
+        self.open()?;
+        if !cells.iter().any(|(_, _, cell)| link::marked(cell.symbol())) {
+            return self.output().draw(cells.into_iter());
+        }
+        self.draw_links(cells)
     }
 
     fn append_lines(&mut self, n: u16) -> io::Result<()> {
-        self.inner.append_lines(n)
+        if n == 0 {
+            return Ok(());
+        }
+        self.open()?;
+        let line_feed = if self.batch == Batch::Open {
+            "\x1bD"
+        } else {
+            "\n"
+        };
+        let mut output = self.output();
+        for _ in 0..n {
+            queue!(output, Print(line_feed))?;
+        }
+        self.flush()
     }
 
     fn hide_cursor(&mut self) -> io::Result<()> {
-        self.inner.hide_cursor()
+        if self.cursor_hidden {
+            return Ok(());
+        }
+        self.open()?;
+        if self.batch == Batch::Open {
+            queue!(self.frame_bytes, Hide)?;
+        } else {
+            self.inner.hide_cursor()?;
+        }
+        self.cursor_hidden = true;
+        Ok(())
     }
 
     fn show_cursor(&mut self) -> io::Result<()> {
-        self.inner.show_cursor()
+        if !self.restoring {
+            self.open()?;
+            if self.batch == Batch::Open {
+                queue!(self.frame_bytes, Show)?;
+            } else {
+                self.inner.show_cursor()?;
+            }
+        }
+        self.cursor_hidden = false;
+        Ok(())
     }
 
     fn get_cursor_position(&mut self) -> io::Result<Position> {
-        Ok(self.inline_origin)
+        if let Some(origin) = self.inline_origin {
+            return Ok(origin);
+        }
+        if self.batch == Batch::Open {
+            self.end_frame()?;
+            self.begin_frame();
+        } else {
+            TerminalBackend::flush(&mut self.inner)?;
+        }
+        self.inner.get_cursor_position()
     }
 
     fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> io::Result<()> {
-        self.inner.set_cursor_position(position)
+        self.open()?;
+        let position = position.into();
+        if self.batch == Batch::Open {
+            queue!(self.frame_bytes, MoveTo(position.x, position.y))
+        } else {
+            self.inner.set_cursor_position(position)
+        }
     }
 
     fn clear(&mut self) -> io::Result<()> {
-        self.inner.clear()
+        self.clear_region(ClearType::All)
     }
 
     fn clear_region(&mut self, clear_type: ClearType) -> io::Result<()> {
+        self.open()?;
+        if self.batch == Batch::Open {
+            return queue!(self.frame_bytes, Clear(crossterm_clear_type(clear_type)));
+        }
         self.inner.clear_region(clear_type)
     }
 
     fn size(&self) -> io::Result<Size> {
-        self.inner.size()
+        self.frame_size.map_or_else(|| self.inner.size(), Ok)
     }
 
     fn window_size(&mut self) -> io::Result<WindowSize> {
@@ -100,6 +336,9 @@ impl TerminalBackend for Backend {
     }
 
     fn flush(&mut self) -> io::Result<()> {
+        if self.batch != Batch::Off {
+            return Ok(());
+        }
         TerminalBackend::flush(&mut self.inner)
     }
 }
@@ -180,8 +419,12 @@ fn parse_cursor_report(report: &[u8]) -> Option<Position> {
     Some(Position::new(column, row))
 }
 
+pub type ScreenTerminal = Terminal<FrameBackend<BufWriter<Stderr>>>;
+
 pub struct Session {
-    terminal: Terminal<Backend>,
+    terminal: ScreenTerminal,
+    mode: ScreenMode,
+    setup: Setup,
     height: u16,
     size: Size,
     restored: bool,
@@ -190,6 +433,7 @@ pub struct Session {
 impl fmt::Debug for Session {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Session")
+            .field("mode", &self.mode)
             .field("height", &self.height)
             .field("size", &self.size)
             .field("restored", &self.restored)
@@ -198,33 +442,44 @@ impl fmt::Debug for Session {
 }
 
 impl Session {
-    pub fn start(height: u16) -> io::Result<Self> {
+    pub fn start(mode: ScreenMode) -> io::Result<Self> {
         arm_panic_hook();
         enable_raw_mode()?;
-        ACTIVE.store(true, Ordering::SeqCst);
-        let started = Self::open(height);
+        let setup = Setup::for_mode(mode);
+        set_active(Some(setup));
+        let started = Self::open(mode, setup);
         if started.is_err() {
-            restore();
+            restore_active();
         }
         started
     }
 
-    fn open(height: u16) -> io::Result<Self> {
+    fn open(mode: ScreenMode, setup: Setup) -> io::Result<Self> {
         let mut stderr = io::stderr();
-        execute!(stderr, EnableBracketedPaste)?;
-        let origin = cursor_position(&mut stderr)?;
-        let backend = Backend::new(stderr, origin);
-        let size = backend.size()?;
-        let height = height.max(MIN_VIEWPORT).min(size.height);
-        let terminal = Terminal::with_options(
-            backend,
-            TerminalOptions {
-                viewport: Viewport::Inline(height),
-            },
-        )?;
+        stderr.write_all(setup.startup().as_bytes())?;
+        stderr.flush()?;
+        let (width, height) = ratatui::crossterm::terminal::size()?;
+        let size = Size::new(width.max(1), height.max(1));
+        let (terminal, view_height) = match mode {
+            ScreenMode::Fullscreen => {
+                let mut terminal = Self::build_terminal(mode, size, size.height, None)?;
+                terminal.backend_mut().cursor_hidden = true;
+                terminal.clear()?;
+                (terminal, size.height)
+            }
+            ScreenMode::Inline => {
+                let origin = cursor_position(&mut stderr)?;
+                let view_height = MIN_VIEWPORT.min(size.height).max(1);
+                let mut terminal = Self::build_terminal(mode, size, view_height, Some(origin))?;
+                terminal.backend_mut().cursor_hidden = true;
+                (terminal, view_height)
+            }
+        };
         let mut session = Self {
             terminal,
-            height,
+            mode,
+            setup,
+            height: view_height,
             size,
             restored: false,
         };
@@ -232,20 +487,101 @@ impl Session {
         Ok(session)
     }
 
-    fn cache_origin(&mut self) {
-        let area = self.terminal.get_frame().area();
-        self.terminal.backend_mut().inline_origin = Position::new(0, area.y);
+    fn build_terminal(
+        mode: ScreenMode,
+        size: Size,
+        height: u16,
+        origin: Option<Position>,
+    ) -> io::Result<ScreenTerminal> {
+        let sync = supports_sync_update(&|name| std::env::var(name).ok());
+        let mut backend = FrameBackend::new(BufWriter::with_capacity(64 * 1024, io::stderr()))
+            .with_sync_update(sync);
+        backend.frame_size = Some(size);
+        let viewport = match mode {
+            ScreenMode::Fullscreen => {
+                backend.inline_origin = Some(Position::ORIGIN);
+                Viewport::Fullscreen
+            }
+            ScreenMode::Inline => {
+                backend.inline_origin = origin;
+                Viewport::Inline(height)
+            }
+        };
+        Terminal::with_options(backend, TerminalOptions { viewport })
     }
 
-    pub fn terminal(&mut self) -> &mut Terminal<Backend> {
+    fn cache_origin(&mut self) {
+        if self.mode == ScreenMode::Inline {
+            let area = self.terminal.get_frame().area();
+            self.terminal.backend_mut().inline_origin = Some(Position::new(0, area.y));
+        }
+    }
+
+    pub fn mode(&self) -> ScreenMode {
+        self.mode
+    }
+
+    pub fn read_size(&self) -> io::Result<Size> {
+        let size = self.terminal.backend().inner.size()?;
+        Ok(Size::new(size.width.max(1), size.height.max(1)))
+    }
+
+    pub fn terminal(&mut self) -> &mut ScreenTerminal {
         self.cache_origin();
         &mut self.terminal
     }
 
-    pub fn resize(&mut self, height: u16) -> io::Result<()> {
+    pub fn begin_frame(&mut self, size: Size, inline_height: u16) -> io::Result<()> {
+        match self.mode {
+            ScreenMode::Fullscreen => {
+                if size != self.size {
+                    let mut next = Self::build_terminal(self.mode, size, size.height, None)?;
+                    self.terminal.backend_mut().restoring = true;
+                    next.backend_mut().cursor_hidden = self.terminal.backend().cursor_hidden;
+                    self.terminal = next;
+                    self.size = size;
+                    self.height = size.height;
+                    self.terminal.backend_mut().begin_frame();
+                    self.terminal.backend_mut().clear()?;
+                } else {
+                    self.terminal.backend_mut().begin_frame();
+                }
+                Ok(())
+            }
+            ScreenMode::Inline => {
+                self.resize_inline(size, inline_height)?;
+                self.terminal.backend_mut().begin_frame();
+                Ok(())
+            }
+        }
+    }
+
+    pub fn end_frame(&mut self) -> io::Result<()> {
+        self.terminal.backend_mut().end_frame()
+    }
+
+    pub fn force_redraw(&mut self) -> io::Result<()> {
+        let size = self.read_size()?;
+        match self.mode {
+            ScreenMode::Fullscreen => {
+                let mut next = Self::build_terminal(self.mode, size, size.height, None)?;
+                self.terminal.backend_mut().restoring = true;
+                next.backend_mut().cursor_hidden = self.terminal.backend().cursor_hidden;
+                self.terminal = next;
+                self.size = size;
+                self.height = size.height;
+                self.terminal.clear()
+            }
+            ScreenMode::Inline => {
+                self.terminal.clear()?;
+                self.resize_inline(size, self.height)
+            }
+        }
+    }
+
+    fn resize_inline(&mut self, size: Size, height: u16) -> io::Result<()> {
         self.cache_origin();
-        let size = self.terminal.size()?;
-        let height = height.max(MIN_VIEWPORT).min(size.height);
+        let height = height.max(MIN_VIEWPORT).min(size.height).max(1);
         if height == self.height && size == self.size {
             return Ok(());
         }
@@ -265,12 +601,15 @@ impl Session {
             .min(size.height.saturating_sub(height));
         self.terminal.clear()?;
         self.terminal.set_cursor_position((0, top))?;
-        self.terminal = Terminal::with_options(
-            Backend::new(io::stderr(), Position::new(0, top)),
-            TerminalOptions {
-                viewport: Viewport::Inline(height),
-            },
+        let mut next = Self::build_terminal(
+            ScreenMode::Inline,
+            size,
+            height,
+            Some(Position::new(0, top)),
         )?;
+        self.terminal.backend_mut().restoring = true;
+        next.backend_mut().cursor_hidden = self.terminal.backend().cursor_hidden;
+        self.terminal = next;
         self.height = height;
         self.size = size;
         self.cache_origin();
@@ -278,10 +617,11 @@ impl Session {
     }
 
     pub fn print(&mut self, lines: Vec<Line<'static>>) -> io::Result<()> {
-        if lines.is_empty() {
+        if self.mode != ScreenMode::Inline || lines.is_empty() {
             return Ok(());
         }
-        self.resize(self.height)?;
+        let size = self.read_size()?;
+        self.resize_inline(size, self.height)?;
         let rows = u16::try_from(lines.len()).unwrap_or(u16::MAX);
         self.terminal.insert_before(rows, |buffer| {
             Paragraph::new(lines).render(buffer.area, buffer);
@@ -299,13 +639,17 @@ impl Session {
             return Ok(());
         }
         self.restored = true;
+        self.terminal.backend_mut().restoring = true;
         let result = (|| {
-            self.terminal.clear()?;
-            self.terminal.show_cursor()?;
-            let area = self.terminal.get_frame().area();
-            self.terminal.set_cursor_position((0, area.y))
+            let _ = self.terminal.backend_mut().end_frame();
+            if self.mode == ScreenMode::Inline {
+                self.terminal.clear()?;
+                let area = self.terminal.get_frame().area();
+                self.terminal.set_cursor_position((0, area.y))?;
+            }
+            TerminalBackend::flush(self.terminal.backend_mut())
         })();
-        restore();
+        restore_setup(self.setup);
         result
     }
 }
@@ -316,16 +660,34 @@ impl Drop for Session {
     }
 }
 
-fn restore() {
-    if !ACTIVE.swap(false, Ordering::SeqCst) {
-        return;
+fn set_active(setup: Option<Setup>) {
+    match ACTIVE.lock() {
+        Ok(mut guard) => *guard = setup,
+        Err(poisoned) => *poisoned.into_inner() = setup,
     }
+}
+
+fn take_active() -> Option<Setup> {
+    match ACTIVE.lock() {
+        Ok(mut guard) => guard.take(),
+        Err(poisoned) => poisoned.into_inner().take(),
+    }
+}
+
+fn restore_active() {
+    if let Some(setup) = take_active() {
+        write_restore(setup);
+    }
+}
+
+fn restore_setup(setup: Setup) {
+    let active = take_active().unwrap_or(setup);
+    write_restore(active);
+}
+
+fn write_restore(setup: Setup) {
     let mut stderr = io::stderr();
-    let _ = execute!(
-        stderr,
-        DisableBracketedPaste,
-        ratatui::crossterm::cursor::Show
-    );
+    let _ = stderr.write_all(setup.restore().as_bytes());
     let _ = stderr.flush();
     let _ = disable_raw_mode();
 }
@@ -334,17 +696,81 @@ fn arm_panic_hook() {
     HOOK.call_once(|| {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            restore();
+            restore_active();
             previous(info);
         }));
     });
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
-    use super::*;
-    use std::time::Duration;
-    use std::time::Instant;
+    use super::{
+        ALT_SCREEN_OFF, ALT_SCREEN_ON, BRACKETED_PASTE_OFF, BRACKETED_PASTE_ON, CURSOR_OFF,
+        CURSOR_ON, FOCUS_OFF, FOCUS_ON, FrameBackend, ScreenMode, Setup, supports_sync_update,
+    };
+    use crate::link;
+    use ratatui::backend::Backend as TerminalBackend;
+    use ratatui::buffer::Cell;
+
+    #[test]
+    fn setup_emits_balanced_fullscreen_and_inline_sequences() {
+        let full = Setup::for_mode(ScreenMode::Fullscreen);
+        assert_eq!(
+            full.startup(),
+            format!("{ALT_SCREEN_ON}{BRACKETED_PASTE_ON}{FOCUS_ON}{CURSOR_OFF}")
+        );
+        assert_eq!(
+            full.restore(),
+            format!("{CURSOR_ON}{FOCUS_OFF}{BRACKETED_PASTE_OFF}{ALT_SCREEN_OFF}")
+        );
+
+        let inline = Setup::for_mode(ScreenMode::Inline);
+        assert!(!inline.startup().contains(ALT_SCREEN_ON));
+        assert!(!inline.restore().contains(ALT_SCREEN_OFF));
+    }
+
+    #[test]
+    fn frame_backend_batches_dec_2026_and_osc_8_hyperlinks() -> std::io::Result<()> {
+        let mut buf = Vec::new();
+        {
+            let mut backend = FrameBackend::new(&mut buf).with_sync_update(true);
+            backend.begin_frame();
+            let mut cell = Cell::default();
+            cell.set_symbol(&link::mark("a", "https://example.com"));
+            backend.draw(std::iter::once((0, 0, &cell)))?;
+            backend.end_frame()?;
+        }
+        let out = String::from_utf8_lossy(&buf).into_owned();
+        assert!(out.contains("\x1b[?2026h"), "{out:?}");
+        assert!(out.contains("\x1b[?2026l"), "{out:?}");
+        assert!(out.contains("\x1b]8;;https://example.com\x1b\\"), "{out:?}");
+        assert!(out.contains("\x1b]8;;\x1b\\"), "{out:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn sync_update_disables_for_remote_or_dumb_terminals() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| (*v).to_owned())
+            }
+        };
+        assert!(supports_sync_update(&env(&[("TERM", "xterm-256color")])));
+        assert!(!supports_sync_update(&env(&[("SSH_TTY", "/dev/pts/1")])));
+        assert!(!supports_sync_update(&env(&[("TERM", "dumb")])));
+        assert!(!supports_sync_update(&env(&[("ZELLIJ", "1")])));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod unix_tests {
+    use super::{parse_cursor_report, read_cursor_report};
+    use ratatui::layout::Position;
+    use std::io;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn cursor_reports_use_zero_based_coordinates_and_skip_noise() -> io::Result<()> {

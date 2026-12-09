@@ -1,57 +1,55 @@
-use std::fmt::Write as _;
-
+use crate::banner::shimmer;
+use crate::diff;
 use crate::highlight::Highlighter;
-use crate::layout::{clean, clip, clip_line, one_line, wrap};
-use crate::markdown;
-use crate::theme::{ColorTier, Glyph, Role, Theme};
-use jev_core::diff::{DiffKind, DiffLine, marker};
+use crate::layout::{
+    blank, clean, clip_line, duration, expand_tabs, format_duration_ms, grapheme_width, measure,
+    one_line, sanitise, wrap_spans, wrap_text,
+};
+use crate::markdown::{self, PROSE_WIDTH};
+use crate::theme::{Role, Theme};
 use jev_core::transcript::{
     Body, Decision, Item, Live, OUTPUT_LINES, Summary, Tone, ToolItem, ToolStatus, Transcript,
-    decision_head, pct,
+    decision_head, live_phase, pct,
 };
 use jev_core::types::RunStatus;
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
+pub const GUTTER: u16 = 1;
+pub const INDENT: u16 = 2;
+pub const HANG: u16 = 4;
 pub const LIVE_LINES: usize = 8;
+
+const OUTPUT_COMPACT: usize = 3;
+const SOURCE_COMPACT: usize = 8;
+const PATH_COMPACT: usize = 8;
+const EXPANDED_LINES: usize = 200;
+const SHOWN_DURATION_MS: u64 = 100;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Ctx {
     pub theme: Theme,
-    pub width: usize,
+    pub width: u16,
+    pub now_ms: f64,
+    pub expanded: bool,
 }
 
 impl Ctx {
-    pub fn new(theme: Theme, width: u16) -> Self {
+    pub fn new(theme: Theme, width: u16, now_ms: f64, expanded: bool) -> Self {
         Self {
             theme,
-            width: usize::from(width).max(8),
+            width: width.max(8),
+            now_ms,
+            expanded,
         }
+    }
+
+    fn inner_width(self) -> u16 {
+        self.width.saturating_sub(GUTTER).max(1)
     }
 
     fn style(self, role: Role) -> Style {
         self.theme.style(role)
-    }
-
-    fn glyph(self, glyph: Glyph) -> &'static str {
-        self.theme.glyph(glyph)
-    }
-
-    fn sep(self) -> &'static str {
-        self.glyph(Glyph::Separator)
-    }
-
-    fn fit(self, line: Line<'static>) -> Line<'static> {
-        clip_line(line, self.width, self.glyph(Glyph::Ellipsis))
-    }
-
-    fn bar(self, mut spans: Vec<Span<'static>>) -> Line<'static> {
-        let mut line = vec![Span::styled(
-            format!("  {} ", self.glyph(Glyph::Bar)),
-            self.style(Role::Border),
-        )];
-        line.append(&mut spans);
-        self.fit(Line::from(line))
     }
 }
 
@@ -60,138 +58,187 @@ pub fn plural(count: impl Into<u64>, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
 
-pub use jev_core::timing::format_duration as duration;
-
-fn status_glyph(status: ToolStatus) -> Glyph {
-    match status {
-        ToolStatus::Pending => Glyph::Pending,
-        ToolStatus::Awaiting => Glyph::Awaiting,
-        ToolStatus::Generating => Glyph::Generating,
-        ToolStatus::Running => Glyph::Running,
-        ToolStatus::Done => Glyph::Done,
-        ToolStatus::Failed => Glyph::Failed,
-        ToolStatus::Denied => Glyph::Denied,
+fn indent(lines: Vec<Line<'static>>, columns: u16) -> Vec<Line<'static>> {
+    if columns == 0 {
+        return lines;
     }
+    let pad = " ".repeat(usize::from(columns));
+    lines
+        .into_iter()
+        .map(|line| {
+            if blank(&line) {
+                return line;
+            }
+            let mut spans = vec![Span::raw(pad.clone())];
+            spans.extend(line.spans);
+            Line::from(spans).style(line.style)
+        })
+        .collect()
 }
 
-fn status_label(status: ToolStatus) -> &'static str {
-    match status {
-        ToolStatus::Pending => "pending",
-        ToolStatus::Awaiting => "needs approval",
-        ToolStatus::Generating => "generating",
-        ToolStatus::Running => "running",
-        ToolStatus::Done => "",
-        ToolStatus::Failed => "failed",
-        ToolStatus::Denied => "denied",
+fn attach_elbow(lines: &mut [Line<'static>], theme: Theme) {
+    let Some(first) = lines.first_mut() else {
+        return;
+    };
+    if let Some(lead) = first.spans.first_mut() {
+        let drop = usize::from(HANG);
+        if lead.content.len() >= drop && lead.content.as_bytes()[..drop].iter().all(|b| *b == b' ')
+        {
+            lead.content = lead.content[drop..].to_owned().into();
+            if lead.content.is_empty() {
+                first.spans.remove(0);
+            }
+        }
     }
+    first.spans.insert(
+        0,
+        Span::styled(format!("  {} ", theme.elbow()), theme.style(Role::Faint)),
+    );
 }
 
-fn status_role(status: ToolStatus) -> Role {
+fn is_shell(name: &str) -> bool {
+    matches!(name, "bash" | "shell")
+}
+
+fn status_glyph_role(status: ToolStatus, now_ms: f64, theme: Theme) -> (&'static str, Role) {
     match status {
-        ToolStatus::Pending => Role::Dim,
-        ToolStatus::Awaiting => Role::Warning,
-        ToolStatus::Generating | ToolStatus::Running => Role::Accent,
-        ToolStatus::Done => Role::Success,
-        ToolStatus::Failed | ToolStatus::Denied => Role::Error,
+        ToolStatus::Pending => (theme.pending_circle(), Role::Faint),
+        ToolStatus::Awaiting => (theme.dotted(), Role::Waiting),
+        ToolStatus::Generating | ToolStatus::Running => (theme.spinner(now_ms), Role::Running),
+        ToolStatus::Done => (theme.check(), Role::Done),
+        ToolStatus::Failed | ToolStatus::Denied => (theme.cross(), Role::Failed),
     }
 }
 
 pub fn header(card: &ToolItem, ctx: Ctx) -> Line<'static> {
-    let mut facts: Vec<String> = Vec::new();
-    let label = status_label(card.status);
-    if !label.is_empty() {
-        facts.push(label.to_owned());
+    let width = ctx.inner_width();
+    let theme = ctx.theme;
+    let active = matches!(card.status, ToolStatus::Running | ToolStatus::Generating);
+    let (glyph, role) = status_glyph_role(card.status, ctx.now_ms, theme);
+    let mut spans = vec![Span::styled(format!("{glyph} "), ctx.style(role))];
+
+    let tool_name = theme.chrome_text(&one_line(&card.tool)).into_owned();
+    if active {
+        spans.extend(shimmer(&tool_name, ctx.now_ms, theme));
+    } else if card.status == ToolStatus::Awaiting {
+        spans.push(Span::styled(tool_name, ctx.style(Role::Waiting)));
+    } else {
+        spans.push(Span::styled(
+            tool_name,
+            ctx.style(Role::Primary).add_modifier(Modifier::BOLD),
+        ));
     }
-    if let Some(code) = card.exit_code {
-        facts.push(format!("exit {code}"));
-    }
-    if let Some(ms) = card.duration_ms {
-        facts.push(duration(ms));
-    }
-    facts.push(format!("{} req", card.requests));
-    let role = status_role(card.status);
-    let mut spans = vec![
-        Span::styled(
-            format!("{} ", ctx.glyph(status_glyph(card.status))),
-            ctx.style(role),
-        ),
-        Span::styled(card.tool.clone(), ctx.style(Role::Strong)),
-    ];
-    let target = one_line(&card.target);
+
+    let target = theme.chrome_text(&one_line(&card.target)).into_owned();
     if !target.is_empty() {
-        spans.push(Span::styled(format!(" {target}"), ctx.style(Role::Primary)));
+        spans.push(Span::raw(" "));
+        if is_shell(&card.tool) {
+            spans.push(Span::styled(
+                "$ ",
+                ctx.style(Role::CommandPrompt).add_modifier(Modifier::BOLD),
+            ));
+            spans.push(Span::styled(target, ctx.style(Role::Code)));
+        } else {
+            spans.push(Span::styled(target, ctx.style(Role::Dim)));
+        }
     }
-    let sep = ctx.sep();
-    spans.push(Span::styled(
-        format!(" {sep} {}", facts.join(&format!(" {sep} "))),
-        ctx.style(Role::Dim),
-    ));
-    ctx.fit(Line::from(spans))
+
+    if let Some(Body::Diff { hunk, .. }) = &card.body {
+        let (added, removed) = diff::diff_stats(hunk);
+        if added > 0 || removed > 0 {
+            spans.push(Span::styled(
+                format!(" +{added}"),
+                ctx.style(Role::DiffAdded),
+            ));
+            spans.push(Span::styled(
+                format!(" {}{removed}", theme.minus()),
+                ctx.style(Role::DiffRemoved),
+            ));
+        }
+    }
+
+    match card.status {
+        ToolStatus::Awaiting => {
+            spans.push(Span::styled("  needs approval", ctx.style(Role::Waiting)));
+        }
+        ToolStatus::Denied => {
+            spans.push(Span::styled("  denied", ctx.style(Role::Failed)));
+        }
+        ToolStatus::Failed if card.exit_code.is_none() => {
+            spans.push(Span::styled("  failed", ctx.style(Role::Failed)));
+        }
+        _ => {}
+    }
+
+    if let Some(code) = card.exit_code
+        && (code != 0 || ctx.expanded)
+    {
+        let code_role = if code == 0 { Role::Faint } else { Role::Failed };
+        spans.push(Span::styled(format!("  exit {code}"), ctx.style(code_role)));
+    }
+
+    if let Some(ms) = card.duration_ms
+        && (ms >= SHOWN_DURATION_MS || ctx.expanded)
+    {
+        spans.push(Span::styled(
+            format!("  {}", format_duration_ms(ms)),
+            ctx.style(Role::Faint),
+        ));
+    }
+
+    if card.requests > 0 || ctx.expanded {
+        spans.push(Span::styled(
+            format!("  {} req", card.requests),
+            ctx.style(Role::Faint),
+        ));
+    }
+
+    clip_line(Line::from(spans), width, theme)
 }
 
-fn more(count: usize, noun: &str, hint: Option<&str>, ctx: Ctx) -> Line<'static> {
-    let mut text = format!(
-        "{} {}",
-        ctx.glyph(Glyph::Ellipsis),
-        plural(count as u64, noun)
-    );
-    if let Some(hint) = hint {
-        let _ = write!(text, " {} {hint}", ctx.sep());
-    }
-    ctx.bar(vec![Span::styled(text, ctx.style(Role::Dim))])
-}
-
-fn numbered(lines: &[String], first: usize, path: &str, ctx: Ctx) -> Vec<Line<'static>> {
+fn numbered_source(lines: &[String], first: usize, path: &str, ctx: Ctx) -> Vec<Line<'static>> {
+    let width = ctx.inner_width();
+    let pad = " ".repeat(usize::from(HANG));
     let mut highlighter = Highlighter::for_path(path, ctx.theme);
-    lines
+    let mut out: Vec<Line<'static>> = lines
         .iter()
         .enumerate()
         .map(|(index, text)| {
-            let mut spans = vec![Span::styled(
-                format!("{:>3}  ", first + index),
-                ctx.style(Role::Dim),
-            )];
+            let mut spans = vec![
+                Span::raw(pad.clone()),
+                Span::styled(format!("{:>3}  ", first + index), ctx.style(Role::Faint)),
+            ];
             spans.extend(highlighter.line(&clean(text)));
-            ctx.bar(spans)
+            clip_line(Line::from(spans), width, ctx.theme)
         })
-        .collect()
+        .collect();
+    attach_elbow(&mut out, ctx.theme);
+    out
 }
 
-pub fn diff_view(path: &str, hunk: &[DiffLine], ctx: Ctx) -> Vec<Line<'static>> {
-    let mut highlighter = Highlighter::for_path(path, ctx.theme);
-    hunk.iter()
-        .map(|line| {
-            let text = clean(&line.text);
-            let role = match line.kind {
-                DiffKind::Add => Role::DiffAdd,
-                DiffKind::Remove => Role::DiffRemove,
-                DiffKind::Context | DiffKind::Skip => Role::Dim,
-            };
-            let mark = match line.kind {
-                DiffKind::Skip => ctx.glyph(Glyph::Ellipsis),
-                kind => marker(kind),
-            };
-            let mut spans = vec![Span::styled(format!("{mark} "), ctx.style(role))];
-            match line.kind {
-                DiffKind::Skip => spans.push(Span::styled(text, ctx.style(Role::Dim))),
-                DiffKind::Context => spans.extend(highlighter.line(&text)),
-                DiffKind::Add | DiffKind::Remove => {
-                    if matches!(
-                        ctx.theme.color_tier(),
-                        ColorTier::TrueColor | ColorTier::Ansi256
-                    ) {
-                        spans.extend(highlighter.line(&text));
-                    } else {
-                        spans.push(Span::styled(text, ctx.style(role)));
-                    }
-                }
-            }
-            ctx.bar(spans)
-        })
-        .collect()
+fn more_row(count: usize, noun: &str, hint: Option<&str>, ctx: Ctx) -> Line<'static> {
+    let mut text = format!(
+        "{}+{}",
+        " ".repeat(usize::from(HANG)),
+        plural(count as u64, noun)
+    );
+    if let Some(hint) = hint
+        && !hint.is_empty()
+    {
+        let flat = one_line(hint);
+        let hint = ctx.theme.chrome_text(&flat);
+        text.push_str(&format!("  {hint}"));
+    }
+    clip_line(
+        Line::styled(text, ctx.style(Role::Faint)),
+        ctx.inner_width(),
+        ctx.theme,
+    )
 }
 
-pub fn body(body: &Body, ctx: Ctx) -> Vec<Line<'static>> {
+pub fn body(body: &Body, status: ToolStatus, ctx: Ctx) -> Vec<Line<'static>> {
+    let width = ctx.inner_width();
+    let theme = ctx.theme;
     match body {
         Body::Source {
             path,
@@ -199,153 +246,411 @@ pub fn body(body: &Body, ctx: Ctx) -> Vec<Line<'static>> {
             remaining,
             hint,
         } => {
-            let mut out = numbered(lines, 1, path, ctx);
-            if *remaining > 0 {
-                out.push(more(*remaining, "more line", Some(hint), ctx));
+            if lines.is_empty() && *remaining == 0 {
+                return Vec::new();
+            }
+            let limit = if ctx.expanded {
+                EXPANDED_LINES
+            } else {
+                SOURCE_COMPACT
+            };
+            let shown = lines.len().min(limit);
+            let mut out = numbered_source(&lines[..shown], 1, path, ctx);
+            let omitted = remaining.saturating_add(lines.len().saturating_sub(shown));
+            if omitted > 0 {
+                out.push(more_row(omitted, "more line", Some(hint), ctx));
             }
             out
         }
-        Body::Diff { path, hunk } => diff_view(path, hunk, ctx),
+        Body::Diff { hunk, .. } => {
+            let limit = if ctx.expanded {
+                diff::EXPANDED_LIMIT
+            } else {
+                diff::COMPACT_LIMIT
+            };
+            diff::render(hunk, !ctx.expanded, limit, width, theme)
+        }
         Body::Output { lines, remaining } => {
-            let mut out: Vec<Line<'static>> = lines
+            let filtered: Vec<&str> = lines
                 .iter()
-                .map(|line| ctx.bar(vec![Span::styled(clean(line), ctx.style(Role::Primary))]))
+                .map(String::as_str)
+                .filter(|line| ctx.expanded || !line.trim().is_empty())
                 .collect();
-            if *remaining > 0 {
-                out.push(more(*remaining, "more line", None, ctx));
+            if filtered.is_empty() && *remaining == 0 {
+                return Vec::new();
+            }
+            let limit = if ctx.expanded {
+                EXPANDED_LINES
+            } else {
+                OUTPUT_COMPACT
+            };
+            let style = ctx.style(
+                if matches!(status, ToolStatus::Failed | ToolStatus::Denied) {
+                    Role::Failed
+                } else {
+                    Role::Dim
+                },
+            );
+            let pad = " ".repeat(usize::from(HANG));
+            let mut out = Vec::new();
+            for line in filtered.iter().take(limit) {
+                let text = theme
+                    .chrome_text(&expand_tabs(&sanitise(line)))
+                    .into_owned();
+                if ctx.expanded {
+                    out.extend(indent(
+                        wrap_text(&text, width.saturating_sub(HANG).max(1), style),
+                        HANG,
+                    ));
+                } else {
+                    out.push(clip_line(
+                        Line::styled(format!("{pad}{text}"), style),
+                        width,
+                        theme,
+                    ));
+                }
+            }
+            attach_elbow(&mut out, theme);
+            let omitted = remaining.saturating_add(filtered.len().saturating_sub(limit));
+            if omitted > 0 {
+                out.push(more_row(omitted, "more line", None, ctx));
             }
             out
         }
         Body::Paths { paths, remaining } => {
+            if paths.is_empty() && *remaining == 0 {
+                return Vec::new();
+            }
+            let limit = if ctx.expanded {
+                EXPANDED_LINES
+            } else {
+                PATH_COMPACT
+            };
+            let pad = " ".repeat(usize::from(HANG));
             let mut out: Vec<Line<'static>> = paths
                 .iter()
-                .map(|path| ctx.bar(vec![Span::styled(one_line(path), ctx.style(Role::Primary))]))
+                .take(limit)
+                .map(|path| {
+                    clip_line(
+                        Line::styled(
+                            format!("{pad}{}", theme.chrome_text(&one_line(path))),
+                            ctx.style(Role::Dim),
+                        ),
+                        width,
+                        theme,
+                    )
+                })
                 .collect();
-            if *remaining > 0 {
-                out.push(more(*remaining, "more file", None, ctx));
+            attach_elbow(&mut out, theme);
+            let omitted = remaining.saturating_add(paths.len().saturating_sub(limit));
+            if omitted > 0 {
+                out.push(more_row(omitted, "more file", None, ctx));
             }
             out
         }
     }
 }
 
-pub fn tool(card: &ToolItem, ctx: Ctx) -> Vec<Line<'static>> {
+fn tool_inner(card: &ToolItem, ctx: Ctx) -> Vec<Line<'static>> {
     let mut out = vec![header(card, ctx)];
     if let Some(content) = &card.body {
-        out.extend(body(content, ctx));
+        out.extend(body(content, card.status, ctx));
     }
     out
 }
 
-fn decision_text(decision: &Decision, ctx: Ctx) -> String {
-    let sep = ctx.sep();
+pub fn tool(card: &ToolItem, ctx: Ctx) -> Vec<Line<'static>> {
+    indent(tool_inner(card, ctx), GUTTER)
+}
+
+fn decision_text(decision: &Decision, theme: Theme) -> String {
     let mut head = decision_head(decision);
     if let Some(first) = head.first_mut() {
-        *first = first.replace('→', ctx.glyph(Glyph::Arrow));
+        *first = theme.chrome_text(first).into_owned();
         if let Some(unit) = &decision.unit {
-            *first = format!("{unit} {sep} {first}");
+            *first = format!("{}  {first}", theme.chrome_text(&one_line(unit)));
         }
     }
     let alternatives: Vec<String> = decision
         .options
         .iter()
         .skip(1)
-        .map(|option| format!("{} {}", option.label, pct(option.probability)))
+        .map(|option| {
+            format!(
+                "{} {}",
+                theme.chrome_text(&one_line(&option.label)),
+                pct(option.probability)
+            )
+        })
         .collect();
     if !alternatives.is_empty() {
         head.push(format!("alt {}", alternatives.join(", ")));
     }
-    head.join(&format!(" {sep} "))
+    head.join("  ")
 }
 
-fn tagged(glyph: Glyph, label: &str, text: &str, role: Role, ctx: Ctx) -> Line<'static> {
-    ctx.fit(Line::from(vec![
-        Span::styled(
-            format!("{} {label} {} ", ctx.glyph(glyph), ctx.sep()),
-            ctx.style(role),
-        ),
-        Span::styled(one_line(text), ctx.style(Role::Primary)),
-    ]))
+fn user_prompt(text: &str, ctx: Ctx) -> Vec<Line<'static>> {
+    let theme = ctx.theme;
+    let width = ctx.inner_width();
+    let mark = format!("{} ", theme.user_mark());
+    let lead = measure(&mark);
+    let available = width
+        .min(PROSE_WIDTH)
+        .saturating_sub(u16::try_from(lead).unwrap_or(2))
+        .max(1);
+    let hang = " ".repeat(lead);
+    wrap_text(text, available, theme.user_style())
+        .into_iter()
+        .enumerate()
+        .map(|(index, mut line)| {
+            let prefix = if index == 0 {
+                Span::styled(mark.clone(), theme.style(Role::Faint))
+            } else {
+                Span::raw(hang.clone())
+            };
+            line.spans.insert(0, prefix);
+            line
+        })
+        .collect()
 }
 
-pub fn item(item: &Item, ctx: Ctx) -> Vec<Line<'static>> {
+fn tagged(glyph: &str, label: &str, text: &str, role: Role, ctx: Ctx) -> Line<'static> {
+    let theme = ctx.theme;
+    clip_line(
+        Line::from(vec![
+            Span::styled(format!("{glyph} "), ctx.style(role)),
+            Span::styled(format!("{label}  "), ctx.style(Role::Dim)),
+            Span::styled(
+                theme.chrome_text(&one_line(text)).into_owned(),
+                ctx.style(Role::Primary),
+            ),
+        ]),
+        ctx.inner_width(),
+        theme,
+    )
+}
+
+fn item_inner(item: &Item, ctx: Ctx) -> Vec<Line<'static>> {
+    let theme = ctx.theme;
+    let width = ctx.inner_width();
     match item {
-        Item::Prompt(text) => {
-            let text = clean(text);
-            let mut parts = text.split('\n');
-            let first = parts.next().unwrap_or_default();
-            let mut out = wrap(
-                Line::from(vec![
-                    Span::styled(
-                        format!("{} ", ctx.glyph(Glyph::Prompt)),
-                        ctx.style(Role::Accent),
-                    ),
-                    Span::styled(first.to_owned(), ctx.style(Role::Prompt)),
-                ]),
-                ctx.width,
-            );
-            for rest in parts {
-                out.extend(wrap(
-                    Line::from(Span::styled(format!("  {rest}"), ctx.style(Role::Prompt))),
-                    ctx.width,
+        Item::Prompt(text) => user_prompt(text, ctx),
+        Item::Resume(text) => vec![tagged(theme.flow(), "resume", text, Role::Info, ctx)],
+        Item::Update(text) => vec![tagged(theme.arrow(), "update", text, Role::Info, ctx)],
+        Item::Tool(card) => tool_inner(card, ctx),
+        Item::Turn { turn, files, plan } => {
+            let mut spans = vec![
+                Span::styled(format!("{} ", theme.rule(2)), ctx.style(Role::Faint)),
+                Span::styled(format!("turn {turn}"), ctx.style(Role::Dim)),
+                Span::styled(
+                    format!("  {}", plural(*files, "file")),
+                    ctx.style(Role::Faint),
+                ),
+            ];
+            let plan_line = theme
+                .chrome_text(&one_line(plan.split('\n').next().unwrap_or_default()))
+                .into_owned();
+            if !plan_line.is_empty() {
+                spans.push(Span::styled(
+                    format!("  {plan_line}"),
+                    ctx.style(Role::Faint),
                 ));
             }
-            out
-        }
-        Item::Resume(text) => vec![tagged(Glyph::Resume, "resume", text, Role::Accent, ctx)],
-        Item::Update(text) => vec![tagged(Glyph::Update, "update", text, Role::Accent, ctx)],
-        Item::Tool(card) => tool(card, ctx),
-        Item::Turn { turn, files, plan } => {
-            let rule = ctx.glyph(Glyph::Rule).repeat(2);
-            let sep = ctx.sep();
-            let mut text = format!("{rule} turn {turn} {sep} {}", plural(*files, "file"));
-            let plan = one_line(plan.split('\n').next().unwrap_or_default());
-            if !plan.is_empty() {
-                let _ = write!(text, " {sep} plan: {plan}");
-            }
-            vec![ctx.fit(Line::styled(text, ctx.style(Role::Dim)))]
+            vec![clip_line(Line::from(spans), width, theme)]
         }
         Item::Trace(decisions) => {
-            let sep = ctx.sep();
-            let title = if decisions.is_empty() {
-                format!("trace {sep} no decisions")
+            let count = if decisions.is_empty() {
+                "no decisions".to_owned()
             } else {
-                format!("trace {sep} {}", plural(decisions.len() as u64, "decision"))
+                plural(decisions.len() as u64, "decision")
             };
-            let mut out = vec![ctx.fit(Line::styled(title, ctx.style(Role::Strong)))];
-            out.extend(decisions.iter().map(|decision| {
-                let role = if decision.low_confidence {
-                    Role::Warning
-                } else {
-                    Role::Primary
-                };
-                ctx.fit(Line::styled(
-                    format!("  {}", one_line(&decision_text(decision, ctx))),
-                    ctx.style(role),
-                ))
-            }));
+            let mut out = vec![clip_line(
+                Line::from(vec![
+                    Span::styled(format!("{} ", theme.check()), ctx.style(Role::Info)),
+                    Span::styled(
+                        "trace",
+                        ctx.style(Role::Primary).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(format!("  {count}"), ctx.style(Role::Faint)),
+                ]),
+                width,
+                theme,
+            )];
+            let pad = " ".repeat(usize::from(HANG));
+            let mut rows: Vec<Line<'static>> = decisions
+                .iter()
+                .map(|decision| {
+                    let role = if decision.low_confidence {
+                        Role::Warning
+                    } else {
+                        Role::Dim
+                    };
+                    clip_line(
+                        Line::styled(
+                            format!("{pad}{}", one_line(&decision_text(decision, theme))),
+                            ctx.style(role),
+                        ),
+                        width,
+                        theme,
+                    )
+                })
+                .collect();
+            attach_elbow(&mut rows, theme);
+            out.extend(rows);
             out
         }
-        Item::Summary(summary) => self::summary(summary, ctx),
-        Item::Note { text, tone } => {
-            let role = match tone {
-                Tone::Plain => Role::Primary,
-                Tone::Info => Role::Dim,
-                Tone::Warning => Role::Warning,
-                Tone::Error => Role::Error,
+        Item::Summary(summary) => summary_inner(summary, ctx),
+        Item::Note { text, tone } => note_inner(text, *tone, ctx),
+    }
+}
+
+fn note_inner(text: &str, tone: Tone, ctx: Ctx) -> Vec<Line<'static>> {
+    let theme = ctx.theme;
+    let width = ctx.inner_width();
+    let cleaned = theme.chrome_text(&clean(text)).into_owned();
+    match tone {
+        Tone::Plain | Tone::Info => {
+            let role = if tone == Tone::Plain {
+                Role::Primary
+            } else {
+                Role::Dim
             };
             let style = ctx.style(role);
-            clean(text)
-                .split('\n')
-                .flat_map(|line| wrap(Line::styled(line.to_owned(), style), ctx.width))
+            let body_width = width.saturating_sub(INDENT).clamp(1, PROSE_WIDTH);
+            let mut out = Vec::new();
+            for logical in cleaned.split('\n') {
+                if logical.is_empty() {
+                    out.push(Line::default());
+                    continue;
+                }
+                let leading_spaces = logical.bytes().take_while(|b| *b == b' ').count();
+                let rest = &logical[leading_spaces..];
+                if rest.is_empty() {
+                    out.push(Line::default());
+                    continue;
+                }
+                let lead_u16 = u16::try_from(leading_spaces).unwrap_or(0);
+                let avail = body_width.saturating_sub(lead_u16).max(1);
+                let prefix = " ".repeat(leading_spaces);
+                for mut wrapped in wrap_spans(&[Span::styled(rest.to_owned(), style)], avail) {
+                    if leading_spaces > 0 {
+                        wrapped.spans.insert(0, Span::raw(prefix.clone()));
+                    }
+                    out.push(wrapped);
+                }
+            }
+            indent(out, INDENT)
+        }
+        Tone::Warning | Tone::Error => {
+            let (glyph, role) = if tone == Tone::Error {
+                (theme.cross(), Role::FeedbackError)
+            } else {
+                (theme.check(), Role::Warning)
+            };
+            let style = ctx.style(role);
+            let mark = format!("{glyph} ");
+            let lead = measure(&mark);
+            let available = width
+                .min(PROSE_WIDTH)
+                .saturating_sub(u16::try_from(lead).unwrap_or(2))
+                .max(1);
+            let hang = " ".repeat(lead);
+            wrap_text(&cleaned, available, style)
+                .into_iter()
+                .enumerate()
+                .map(|(index, mut line)| {
+                    let prefix = if index == 0 {
+                        Span::styled(mark.clone(), style)
+                    } else {
+                        Span::raw(hang.clone())
+                    };
+                    line.spans.insert(0, prefix);
+                    line
+                })
                 .collect()
         }
     }
 }
 
-pub fn summary(summary: &Summary, ctx: Ctx) -> Vec<Line<'static>> {
+pub fn item(item: &Item, ctx: Ctx) -> Vec<Line<'static>> {
+    indent(item_inner(item, ctx), GUTTER)
+}
+
+pub fn transcript_lines(items: &[Item], ctx: Ctx) -> Vec<Line<'static>> {
+    let mut out = Vec::new();
+    let mut prev_compact_tool = false;
+    for entry in items {
+        let rendered = item(entry, ctx);
+        if rendered.is_empty() {
+            continue;
+        }
+        let is_compact_tool = matches!(entry, Item::Tool(_)) && rendered.len() == 1;
+        let pack = prev_compact_tool && is_compact_tool;
+        if !out.is_empty() && !pack {
+            out.push(Line::default());
+        }
+        out.extend(rendered);
+        prev_compact_tool = is_compact_tool;
+    }
+    out
+}
+
+fn summary_inner(summary: &Summary, ctx: Ctx) -> Vec<Line<'static>> {
+    let theme = ctx.theme;
+    let width = ctx.inner_width();
+    let (glyph, role) = match summary.status {
+        RunStatus::Completed => (theme.check(), Role::Done),
+        RunStatus::Error => (theme.cross(), Role::Failed),
+        RunStatus::Blocked | RunStatus::Limited | RunStatus::Cancelled => {
+            (theme.check(), Role::Warning)
+        }
+    };
+    let mut out = vec![clip_line(
+        Line::from(vec![
+            Span::styled(format!("{glyph} "), ctx.style(role)),
+            Span::styled(
+                summary.status.as_str().to_owned(),
+                ctx.style(Role::Primary).add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        width,
+        theme,
+    )];
+
+    for fact in &summary.facts {
+        let fact = theme.chrome_text(&one_line(fact)).into_owned();
+        out.push(clip_line(
+            Line::styled(format!("  {fact}"), ctx.style(Role::Dim)),
+            width,
+            theme,
+        ));
+    }
+
+    if summary.omitted > 0 {
+        out.push(clip_line(
+            Line::styled(
+                format!(
+                    "  +{} in the run log",
+                    plural(summary.omitted as u64, "more outcome")
+                ),
+                ctx.style(Role::Faint),
+            ),
+            width,
+            theme,
+        ));
+    }
+
+    if !summary.reason.is_empty() {
+        let reason_width = usize::from(width.saturating_sub(INDENT).max(8));
+        let md = markdown::render(&summary.reason, theme, reason_width);
+        if !md.is_empty() && (!summary.facts.is_empty() || summary.omitted > 0) {
+            out.push(Line::default());
+        }
+        out.extend(indent(md, INDENT));
+    }
+
     let budget = [
-        duration(summary.duration_ms),
+        format_duration_ms(summary.duration_ms),
         summary.limits.as_ref().map_or_else(
             || plural(summary.turns, "turn"),
             |limits| format!("{}/{} turns", summary.turns, limits.turns),
@@ -358,94 +663,66 @@ pub fn summary(summary: &Summary, ctx: Ctx) -> Vec<Line<'static>> {
             "{} tokens",
             summary.usage.input_tokens + summary.usage.output_tokens
         ),
-        format!("run {}", summary.run_id),
+        format!("run {}", theme.chrome_text(&one_line(&summary.run_id))),
     ];
-    let role = if summary.status == RunStatus::Completed {
-        Role::Success
-    } else {
-        Role::Warning
-    };
-    let mut out = vec![Line::styled(
-        format!("[{}]", summary.status.as_str()),
-        ctx.style(role),
-    )];
-    let indent = |text: &str| {
-        ctx.fit(Line::styled(
-            format!("  {}", one_line(text)),
-            ctx.style(Role::Primary),
-        ))
-    };
-    out.extend(summary.facts.iter().map(|fact| indent(fact)));
-    if summary.omitted > 0 {
-        out.push(indent(&format!(
-            "{} in the run log.",
-            plural(summary.omitted as u64, "more outcome")
-        )));
-    }
-    if !summary.reason.is_empty() {
-        for line in markdown::render(&summary.reason, ctx.theme, ctx.width.saturating_sub(2)) {
-            let mut spans = vec![Span::raw("  ")];
-            spans.extend(line.spans);
-            out.push(Line::from(spans));
-        }
-    }
-    out.push(ctx.fit(Line::styled(
-        budget.join(&format!(" {} ", ctx.sep())),
-        ctx.style(Role::Dim),
-    )));
+    out.push(clip_line(
+        Line::styled(format!("  {}", budget.join("  ")), ctx.style(Role::Faint)),
+        width,
+        theme,
+    ));
     out
 }
 
-pub fn strip(state: &Transcript, ctx: Ctx, frame: usize) -> Line<'static> {
-    let text = state
-        .strip()
-        .replace('·', ctx.sep())
-        .replace('…', ctx.glyph(Glyph::Ellipsis))
-        .replace('→', ctx.glyph(Glyph::Arrow));
-    ctx.fit(Line::from(vec![
-        Span::styled(
-            format!("{} ", ctx.theme.spinner(frame)),
-            ctx.style(Role::Accent),
-        ),
-        Span::styled(text, ctx.style(Role::Dim)),
-    ]))
+pub fn summary(summary: &Summary, ctx: Ctx) -> Vec<Line<'static>> {
+    indent(summary_inner(summary, ctx), GUTTER)
 }
 
-pub fn live(
-    live: &Live,
-    state: &Transcript,
-    ctx: Ctx,
-    max: usize,
-    frame: usize,
-) -> Vec<Line<'static>> {
-    let strip = strip(state, ctx, frame);
+pub fn live_item(live: &Live, ctx: Ctx) -> Vec<Line<'static>> {
+    let theme = ctx.theme;
+    let width = ctx.inner_width();
     if live.card.status == ToolStatus::Awaiting {
-        let mut out = tool(&live.card, ctx);
-        out.push(strip);
-        return out;
-    }
-    if max == 0 {
-        return vec![strip];
+        return tool(&live.card, ctx);
     }
     let mut card = live.card.clone();
     if let Some(path) = &live.path {
         card.target.clone_from(path);
     }
     let mut out = vec![header(&card, ctx)];
+    let max = if ctx.expanded {
+        EXPANDED_LINES
+    } else {
+        LIVE_LINES
+    };
     let output = live.output.strip_suffix('\n').unwrap_or(&live.output);
     if live.card.status == ToolStatus::Running && !output.is_empty() {
         let all: Vec<&str> = output.split('\n').collect();
-        let start = all.len().saturating_sub(max.min(OUTPUT_LINES));
-        out.extend(
-            all[start..]
-                .iter()
-                .map(|line| ctx.bar(vec![Span::raw(clean(line))])),
-        );
+        let cap = if ctx.expanded {
+            EXPANDED_LINES
+        } else {
+            max.min(OUTPUT_LINES)
+        };
+        let start = all.len().saturating_sub(cap);
+        let pad = " ".repeat(usize::from(HANG));
+        let mut rows: Vec<Line<'static>> = all[start..]
+            .iter()
+            .map(|line| {
+                clip_line(
+                    Line::styled(
+                        format!("{pad}{}", theme.chrome_text(&clean(line))),
+                        ctx.style(Role::Dim),
+                    ),
+                    width,
+                    theme,
+                )
+            })
+            .collect();
+        attach_elbow(&mut rows, theme);
+        out.extend(rows);
     } else if let Some(source) = &live.source {
         let source = source.strip_suffix('\n').unwrap_or(source);
         let all: Vec<String> = source.split('\n').map(str::to_owned).collect();
         let start = all.len().saturating_sub(max);
-        out.extend(numbered(
+        out.extend(numbered_source(
             &all[start..],
             start + 1,
             live.path.as_deref().unwrap_or_default(),
@@ -453,12 +730,182 @@ pub fn live(
         ));
     }
     if let Some(search) = &live.search {
-        let search = one_line(search).replace('·', ctx.sep());
-        out.push(ctx.fit(Line::styled(
-            format!("  search {} {}", ctx.sep(), clip(&search, ctx.width, "")),
-            ctx.style(Role::Dim),
-        )));
+        let search = theme.chrome_text(&one_line(search)).into_owned();
+        out.push(clip_line(
+            Line::styled(
+                format!("{}search  {search}", " ".repeat(usize::from(HANG))),
+                ctx.style(Role::Faint),
+            ),
+            width,
+            theme,
+        ));
     }
-    out.push(strip);
-    out
+    indent(out, GUTTER)
+}
+
+fn live_label(state: &Transcript, theme: Theme) -> (String, bool) {
+    let Some(live) = &state.live else {
+        return ("thinking".to_owned(), false);
+    };
+    if live.card.status == ToolStatus::Awaiting {
+        return ("awaiting approval".to_owned(), true);
+    }
+    if let Some(decision) = &live.decision {
+        let head: Vec<String> = decision_head(decision)
+            .into_iter()
+            .map(|part| theme.chrome_text(&part).into_owned())
+            .collect();
+        return (head.join("  "), false);
+    }
+    if let Some(grid) = &live.grid {
+        return (
+            format!(
+                "grid  round {}  {}/{}",
+                grid.round, grid.completed, grid.total
+            ),
+            false,
+        );
+    }
+    (theme.chrome_text(&live_phase(live)).into_owned(), false)
+}
+
+pub fn working(
+    state: &Transcript,
+    running: bool,
+    elapsed_ms: f64,
+    width: u16,
+    now_ms: f64,
+    theme: Theme,
+) -> Option<Line<'static>> {
+    if !running && state.live.is_none() {
+        return None;
+    }
+    let (label, waiting) = live_label(state, theme);
+    let spinner_glyph = if waiting {
+        theme.dotted()
+    } else {
+        theme.spinner(now_ms)
+    };
+    let spinner_style = if waiting {
+        theme.style(Role::Waiting)
+    } else if let Some(color) = theme.plasma_color(((now_ms.max(0.0) / 2800.0) % 1.0) as f32, 0.80)
+    {
+        Style::default().fg(color).add_modifier(Modifier::BOLD)
+    } else {
+        theme.style(Role::Running).add_modifier(Modifier::BOLD)
+    };
+    let prefix = format!(" {spinner_glyph} ");
+    let mut spans = vec![Span::styled(prefix.clone(), spinner_style)];
+    let action_hint = if waiting { "esc deny" } else { "ctrl+c cancel" };
+    let bare_tail = format!("{}  {action_hint}", duration(elapsed_ms));
+    let label = one_line(&label);
+    let tail = if label.is_empty() {
+        bare_tail
+    } else {
+        let spaced_tail = format!("  {bare_tail}");
+        let label_room = usize::from(width)
+            .saturating_sub(measure(&prefix))
+            .saturating_sub(measure(&spaced_tail));
+        let overflow_width = grapheme_width(theme.overflow());
+        if measure(&label) <= label_room || label_room > overflow_width {
+            let room = u16::try_from(label_room).unwrap_or(u16::MAX);
+            let clipped = if waiting {
+                clip_line(
+                    Line::from(Span::styled(label, theme.style(Role::Waiting))),
+                    room,
+                    theme,
+                )
+            } else {
+                clip_line(Line::from(shimmer(&label, now_ms, theme)), room, theme)
+            };
+            spans.extend(clipped.spans);
+            spaced_tail
+        } else {
+            bare_tail
+        }
+    };
+    spans.push(Span::styled(tail, theme.style(Role::Faint)));
+    Some(clip_line(Line::from(spans), width, theme))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Ctx, item, transcript_lines, working};
+    use crate::theme::{ColorTier, GlyphTier, Role, Theme};
+    use jev_core::diff::diff_lines;
+    use jev_core::transcript::{Body, Item, ToolItem, ToolStatus, Transcript};
+    use ratatui::style::Modifier;
+
+    fn sample_tool(name: &str, target: &str, body: Option<Body>) -> Item {
+        Item::Tool(ToolItem {
+            turn: 1,
+            status: ToolStatus::Done,
+            tool: name.to_owned(),
+            target: target.to_owned(),
+            body,
+            started_ms: 0,
+            duration_ms: Some(250),
+            requests: 1,
+            exit_code: None,
+            host: false,
+        })
+    }
+
+    #[test]
+    fn prompt_renders_bold_orange_with_hanging_indent() {
+        let theme = Theme::new(ColorTier::TrueColor, GlyphTier::Blocks);
+        let ctx = Ctx::new(theme, 20, 0.0, false);
+        let lines = item(&Item::Prompt("write a small hello script".to_owned()), ctx);
+        assert!(lines.len() >= 2);
+        assert!(lines[0].to_string().starts_with(" › "));
+        assert!(lines[1].to_string().starts_with("   "));
+        assert!(lines[0].spans.iter().any(|s| {
+            s.style.fg == theme.fg(Role::Prompt) && s.style.add_modifier.contains(Modifier::BOLD)
+        }));
+    }
+
+    #[test]
+    fn compact_tool_packing_and_bash_prefix_and_diff_stats() {
+        let theme = Theme::new(ColorTier::TrueColor, GlyphTier::Blocks);
+        let ctx = Ctx::new(theme, 80, 0.0, false);
+        let t1 = sample_tool("read_file", "a.rs", None);
+        let t2 = sample_tool("read_file", "b.rs", None);
+        let t3 = sample_tool(
+            "bash",
+            "cargo test",
+            Some(Body::Output {
+                lines: vec!["ok".to_owned()],
+                remaining: 0,
+            }),
+        );
+        let t4 = sample_tool(
+            "edit_file",
+            "a.rs",
+            Some(Body::Diff {
+                path: "a.rs".to_owned(),
+                hunk: diff_lines("old\n", "new\n", 2),
+            }),
+        );
+        let lines = transcript_lines(&[t1, t2, t3, t4], ctx);
+        let text: Vec<String> = lines.iter().map(ToString::to_string).collect();
+        assert!(text[0].contains("● read_file a.rs"), "{text:?}");
+        assert!(text[1].contains("● read_file b.rs"), "{text:?}");
+        assert_eq!(text[2], "");
+        assert!(text[3].contains("● bash $ cargo test"), "{text:?}");
+        assert!(text[4].contains("  ⎿ ok"), "{text:?}");
+        let joined = text.join("\n");
+        assert!(joined.contains("+1 −1"), "{joined}");
+        assert!(!joined.contains(" · "), "{joined}");
+    }
+
+    #[test]
+    fn working_strip_renders_shimmer_and_cancel_hint() {
+        let theme = Theme::new(ColorTier::TrueColor, GlyphTier::Blocks);
+        let state = Transcript::new();
+        let line = working(&state, true, 1200.0, 60, 160.0, theme).expect("working line");
+        let text = line.to_string();
+        assert!(text.contains("thinking"), "{text}");
+        assert!(text.contains("1.2s"), "{text}");
+        assert!(text.contains("ctrl+c cancel"), "{text}");
+    }
 }

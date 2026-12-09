@@ -23,6 +23,7 @@ use jev_sdk::DecisionProvider;
 use jev_sdk::Error;
 use jev_sdk::Result;
 use jev_sdk::TypeSafeClient;
+use jev_tui::terminal::ScreenMode;
 use jev_tui::theme::Theme;
 use tokio::io::AsyncBufReadExt;
 use tokio::io::AsyncReadExt;
@@ -331,6 +332,11 @@ async fn execute() -> Result<u8> {
         }));
     }
     if interactive {
+        let mode = if args.inline {
+            ScreenMode::Inline
+        } else {
+            ScreenMode::Fullscreen
+        };
         session::run(
             options,
             environment
@@ -340,6 +346,7 @@ async fn execute() -> Result<u8> {
             args.yes,
             args.confirm_writes,
             Theme::detect(|key| environment.get(key)),
+            mode,
         )
         .await
     } else {

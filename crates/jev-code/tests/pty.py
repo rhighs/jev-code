@@ -2,6 +2,7 @@ import fcntl
 import http.server
 import json
 import os
+import re
 import selectors
 import signal
 import struct
@@ -44,8 +45,15 @@ class Provider(http.server.BaseHTTPRequestHandler):
         pass
 
 
+def visible_text(data):
+    text = re.sub(rb"\x1b\[[0-9;]*m", b"", data)
+    text = re.sub(rb"\x1b\[[0-9;?]*[ -/]*[@-~]", b" ", text)
+    return re.sub(rb"\s+", b" ", text)
+
+
 def run(binary, root, address, mode):
-    redirected = mode != "terminal"
+    inline = mode in ("inline", "timeout")
+    redirected = mode in ("redirected", "timeout")
     master, slave = os.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
     before = termios.tcgetattr(master)
@@ -65,6 +73,8 @@ def run(binary, root, address, mode):
         fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
     args = [binary, "--interactive", "--no-journal"]
+    if inline:
+        args.append("--inline")
     if redirected:
         args.append("--json")
     args.append("finish the task")
@@ -111,22 +121,36 @@ def run(binary, root, address, mode):
                     query_tail = joined[-3:]
                     if count and mode != "timeout":
                         os.write(master, b"\x1b[25;4R")
-            completed = b'"type":"end"' in stdout if redirected else b"[completed]" in terminal
+            plain = visible_text(terminal)
+            completed = (
+                b'"type":"end"' in stdout
+                if redirected
+                else b"completed" in plain.lower()
+            )
             if mode != "timeout" and not sent_status and completed:
                 os.write(master, b"/status\r")
                 sent_status = True
-            if sent_status and not sent_resize and b"Workspace:" in terminal:
+            if sent_status and not sent_resize and b"Workspace:" in plain:
                 fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 20, 72, 0, 0))
                 os.kill(child.pid, signal.SIGWINCH)
                 draft = b"\n".join(f"line-{i}".encode() for i in range(1, 11))
                 os.write(master, b"\x1b[200~" + draft + b"\x1b[201~")
                 sent_resize = time.monotonic()
-            if sent_resize and not sent_exit and time.monotonic() - sent_resize > 0.3:
+            if sent_resize and not sent_exit and (
+                b"line-10" in plain or time.monotonic() - sent_resize > 2.0
+            ):
                 os.write(master, b"\x03/exit\r")
                 sent_exit = True
             if child.poll() is not None and not ready:
                 break
-        assert queries == 1, (queries, terminal)
+        if inline:
+            assert queries == 1, (queries, terminal)
+            assert b"\x1b[?1049h" not in terminal, terminal
+        else:
+            assert queries == 0, (queries, terminal)
+            assert b"\x1b[?1049h" in terminal, terminal
+            assert b"\x1b[?1049l" in terminal, terminal
+            assert terminal.rfind(b"\x1b[?1049l") > terminal.rfind(b"\x1b[?1049h"), terminal
         assert b"\x1b[?2004h" in terminal, terminal
         assert b"\x1b[?2004l" in terminal, terminal
         assert terminal.rfind(b"\x1b[?25h") > terminal.rfind(b"\x1b[?25l"), terminal
@@ -140,10 +164,13 @@ def run(binary, root, address, mode):
             assert time.monotonic() - started < 5
             print("PTY: cursor query times out cleanly and restores terminal settings")
             return
+        plain = visible_text(terminal)
         assert child.returncode == 0, (child.returncode, terminal)
         assert sent_exit, terminal
-        assert b"line-10" in terminal, "Expanded composer did not draw its tenth line"
-        assert b"Jev Code" in terminal and b"Workspace:" in terminal, terminal
+        assert b"line-10" in plain, "Expanded composer did not draw its tenth line"
+        assert b"jev code" in plain.lower(), plain
+        assert b"completed" in plain.lower(), plain
+        assert b"Workspace:" in plain, plain
         if redirected:
             events = [json.loads(line) for line in stdout.splitlines()]
             assert events[0]["type"] == "start", events
@@ -152,8 +179,10 @@ def run(binary, root, address, mode):
             assert any(event["type"] == "decision" for event in events), events
             assert b"\x1b" not in stdout, stdout
             print(f"PTY: {len(events)} JSON-only stdout events; TUI on stderr; resize and restore pass")
+        elif inline:
+            print("PTY: inline terminal draws TUI, completes task, resizes and restores")
         else:
-            print("PTY: normal stdout terminal draws TUI, completes task, resizes and restores")
+            print("PTY: fullscreen terminal draws TUI, completes task, resizes and restores")
     finally:
         if child.poll() is None:
             child.kill()

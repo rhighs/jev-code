@@ -32,6 +32,12 @@ fn interactive_terminal_draws_and_restores() -> Result<(), Box<dyn std::error::E
 
 #[cfg(unix)]
 #[test]
+fn interactive_inline_draws_and_restores() -> Result<(), Box<dyn std::error::Error>> {
+    pty("inline")
+}
+
+#[cfg(unix)]
+#[test]
 fn cursor_query_timeout_restores_the_terminal() -> Result<(), Box<dyn std::error::Error>> {
     pty("timeout")
 }
@@ -46,6 +52,7 @@ fn binary_help_and_version_work_without_a_key() -> Result<(), Box<dyn std::error
     let text = String::from_utf8(help.stdout)?;
     assert!(text.starts_with("jev-code [options]"));
     assert!(text.contains("Enter your typesafe.ai API key"));
+    assert!(text.contains("--inline"));
     assert!(text.contains("--version, -v"));
     assert!(text.contains("ast list"));
     let decide_help = Command::new(env!("CARGO_BIN_EXE_jev-code"))

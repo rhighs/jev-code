@@ -2,6 +2,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
 use futures_util::future::BoxFuture;
+use jev_core::types::DecisionEventData;
 use jev_sdk::ApiError;
 use jev_sdk::DecisionProvider;
 use jev_sdk::testing;
@@ -54,15 +55,43 @@ async fn drain(session: &mut Session) -> Result<()> {
         .map_err(|error| Error::failed(error.to_string()))
 }
 
-fn notes(receiver: &ui_channel::Receiver<Update>) -> String {
-    receiver
-        .try_iter()
+fn drain_updates(receiver: &ui_channel::Receiver<Update>) -> Vec<Update> {
+    receiver.try_iter().collect()
+}
+
+fn notes_in(updates: &[Update]) -> String {
+    updates
+        .iter()
         .filter_map(|update| match update {
-            Update::Note(text, _) => Some(text),
+            Update::Note(text, _) => Some(text.as_str()),
             _ => None,
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn notices_in(updates: &[Update]) -> Vec<(&str, bool)> {
+    updates
+        .iter()
+        .filter_map(|update| match update {
+            Update::Notice { text, error } => Some((text.as_str(), *error)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn metas_in(updates: &[Update]) -> Vec<&SessionMeta> {
+    updates
+        .iter()
+        .filter_map(|update| match update {
+            Update::Meta(meta) => Some(meta),
+            _ => None,
+        })
+        .collect()
+}
+
+fn notes(receiver: &ui_channel::Receiver<Update>) -> String {
+    notes_in(&drain_updates(receiver))
 }
 
 #[tokio::test]
@@ -74,6 +103,13 @@ async fn commands_need_no_model_and_show_is_bounded_and_sanitised() -> Result<()
         root.path(),
         Arc::clone(&provider) as Arc<dyn DecisionProvider>,
     )?;
+    let startup = drain_updates(&receiver);
+    let initial_metas = metas_in(&startup);
+    assert_eq!(initial_metas.len(), 1);
+    assert_eq!(initial_metas[0].version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(initial_metas[0].model, "test");
+    assert_eq!(initial_metas[0].permissions, "ask");
+    assert_eq!(initial_metas[0].replay, None);
     for command in [
         "/status",
         "/help",
@@ -87,7 +123,8 @@ async fn commands_need_no_model_and_show_is_bounded_and_sanitised() -> Result<()
     ] {
         session.submit(command.to_owned()).await;
     }
-    let output = notes(&receiver);
+    let updates = drain_updates(&receiver);
+    let output = notes_in(&updates);
     for expected in [
         "Workspace:",
         "No tasks yet.",
@@ -96,12 +133,24 @@ async fn commands_need_no_model_and_show_is_bounded_and_sanitised() -> Result<()
         "/show <path>",
         "hello",
         "world",
-        "Unknown command",
-        "Error:",
     ] {
         assert!(output.contains(expected), "{output}");
     }
     assert!(!output.contains('\u{1b}'));
+    assert!(updates.contains(&Update::Trace(10)));
+    let notices = notices_in(&updates);
+    assert!(
+        notices
+            .iter()
+            .any(|(text, error)| *error && text.contains("Unknown command")),
+        "{notices:?}"
+    );
+    assert!(
+        notices
+            .iter()
+            .any(|(text, error)| *error && text.contains("Error:")),
+        "{notices:?}"
+    );
     assert_eq!(provider.calls(), 0);
     let preview = (0..400)
         .map(|index| format!("line {index}\n"))
@@ -151,10 +200,10 @@ async fn paste_followups_history_and_clear() -> Result<()> {
         updates,
         [
             Update::Clear,
-            Update::Note(
-                "Fresh conversation. Files and journals kept.".to_owned(),
-                Tone::Plain
-            ),
+            Update::Notice {
+                text: "Fresh conversation. Files and journals kept.".to_owned(),
+                error: false,
+            },
         ]
     );
     Ok(())
@@ -168,6 +217,7 @@ async fn paste_interrupts_and_limits_do_not_start_runs() -> Result<()> {
         root.path(),
         Arc::clone(&provider) as Arc<dyn DecisionProvider>,
     )?;
+    let _ = drain_updates(&receiver);
     session.submit("/paste".to_owned()).await;
     session.submit("discard".to_owned()).await;
     session.submit("/abort".to_owned()).await;
@@ -181,7 +231,24 @@ async fn paste_interrupts_and_limits_do_not_start_runs() -> Result<()> {
     session.interrupt(false);
     assert_eq!(session.closing, Some(130));
     assert_eq!(provider.calls(), 0);
-    assert!(notes(&receiver).contains("32000"));
+    let updates = drain_updates(&receiver);
+    assert!(updates.contains(&Update::Paste(true)));
+    assert!(updates.contains(&Update::Paste(false)));
+    let notices = notices_in(&updates);
+    assert!(
+        notices.contains(&("Paste discarded.", false)),
+        "{notices:?}"
+    );
+    assert!(
+        notices
+            .iter()
+            .any(|(text, error)| *error && text.contains("32000")),
+        "{notices:?}"
+    );
+    assert!(
+        notices.contains(&("Supply a command after !.", true)),
+        "{notices:?}"
+    );
     Ok(())
 }
 
@@ -290,6 +357,10 @@ async fn queued_updates_cancel_and_exit_wait_for_run_to_stop() -> Result<()> {
         root.path(),
         Arc::clone(&provider) as Arc<dyn DecisionProvider>,
     )?;
+    let _ = drain_updates(&receiver);
+    session.cancel();
+    let idle_cancel = drain_updates(&receiver);
+    assert_eq!(notices_in(&idle_cancel), vec![("No run is active.", true)]);
     session.submit("task".to_owned()).await;
     tokio::time::timeout(Duration::from_secs(5), async {
         while !provider.started.load(Ordering::SeqCst) {
@@ -301,7 +372,24 @@ async fn queued_updates_cancel_and_exit_wait_for_run_to_stop() -> Result<()> {
     session.submit("update".to_owned()).await;
     session.submit("/clear".to_owned()).await;
     session.submit("!true".to_owned()).await;
-    assert!(notes(&receiver).contains("Update queued"));
+    let active_updates = drain_updates(&receiver);
+    let notices = notices_in(&active_updates);
+    assert!(
+        notices.contains(&("Update queued for the next turn.", false)),
+        "{notices:?}"
+    );
+    assert!(
+        notices
+            .iter()
+            .any(|(text, error)| *error && text.contains("before /clear.")),
+        "{notices:?}"
+    );
+    assert!(
+        notices
+            .iter()
+            .any(|(text, error)| *error && text.contains("before running a direct command.")),
+        "{notices:?}"
+    );
     session.cancel();
     drain(&mut session).await?;
     assert_eq!(session.history[0].status, "cancelled");
@@ -336,5 +424,99 @@ async fn task_panic_finishes_active_run_without_hanging() -> Result<()> {
     assert!(session.active.is_none());
     assert_eq!(session.history[0].status, "error");
     assert!(notes(&receiver).contains("Run task failed"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn meta_updates_on_model_and_permission_changes() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (updates, receiver) = ui_channel::channel();
+    let mut options =
+        HarnessOptions::new(root.path().to_path_buf(), ScriptedProvider::new(Vec::new()));
+    options.journal_directory = jev_core::harness::JournalDirectory::Disabled;
+    let mut session = Session::new(options, "test".to_owned(), false, true, updates)?;
+    let startup = drain_updates(&receiver);
+    let startup_metas = metas_in(&startup);
+    assert_eq!(startup_metas.len(), 1);
+    assert_eq!(startup_metas[0].permissions, "ask (confirm writes)");
+    assert_eq!(startup_metas[0].model, "test");
+
+    session.submit("/permissions auto".to_owned()).await;
+    let auto_updates = drain_updates(&receiver);
+    let auto_metas = metas_in(&auto_updates);
+    assert_eq!(auto_metas.len(), 1);
+    assert_eq!(auto_metas[0].permissions, "auto");
+    assert_eq!(
+        notices_in(&auto_updates),
+        vec![("Permissions: auto.", false)]
+    );
+
+    session.submit("/permissions ask".to_owned()).await;
+    let ask_updates = drain_updates(&receiver);
+    let ask_metas = metas_in(&ask_updates);
+    assert_eq!(ask_metas.len(), 1);
+    assert_eq!(ask_metas[0].permissions, "ask (confirm writes)");
+    assert_eq!(
+        notices_in(&ask_updates),
+        vec![("Permissions: ask (confirm writes).", false)]
+    );
+
+    let decision = HarnessEvent {
+        body: EventBody::Decision(DecisionEventData {
+            model: "jev-2".to_owned(),
+            ..DecisionEventData::default()
+        }),
+        run_id: "run-1".to_owned(),
+        timestamp: "2026-01-01T00:00:00Z".to_owned(),
+        elapsed_ms: 0,
+        turn: 1,
+    };
+    session.event(decision.clone());
+    let first_decision = drain_updates(&receiver);
+    let model_metas = metas_in(&first_decision);
+    assert_eq!(model_metas.len(), 1);
+    assert_eq!(model_metas[0].model, "jev-2");
+
+    session.event(decision);
+    let repeat_decision = drain_updates(&receiver);
+    assert!(metas_in(&repeat_decision).is_empty());
+    Ok(())
+}
+
+#[test]
+fn detect_git_branch_reads_head_worktree_and_detached() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    assert_eq!(detect_git_branch(root.path()), None);
+    assert_eq!(detect_git_branch(&root.path().join("missing")), None);
+
+    let repo = root.path().join("repo");
+    let nested = repo.join("src/nested");
+    std::fs::create_dir_all(repo.join(".git"))?;
+    std::fs::create_dir_all(&nested)?;
+    std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n")?;
+    assert_eq!(detect_git_branch(&repo).as_deref(), Some("main"));
+    assert_eq!(detect_git_branch(&nested).as_deref(), Some("main"));
+
+    std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/feat/tui\r\n")?;
+    assert_eq!(detect_git_branch(&nested).as_deref(), Some("feat/tui"));
+
+    let detached = repo.join("detached");
+    std::fs::create_dir_all(detached.join(".git"))?;
+    std::fs::write(
+        detached.join(".git/HEAD"),
+        "0123456789abcdef0123456789abcdef01234567\n",
+    )?;
+    assert_eq!(detect_git_branch(&detached), None);
+
+    let wt_git = root.path().join("wt-git");
+    let worktree = root.path().join("worktree");
+    std::fs::create_dir_all(&wt_git)?;
+    std::fs::create_dir_all(&worktree)?;
+    std::fs::write(wt_git.join("HEAD"), "ref: refs/heads/worktree-branch\n")?;
+    std::fs::write(worktree.join(".git"), "gitdir: ../wt-git\n")?;
+    assert_eq!(
+        detect_git_branch(&worktree).as_deref(),
+        Some("worktree-branch")
+    );
     Ok(())
 }

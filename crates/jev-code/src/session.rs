@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::fmt::Write as _;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc as ui_channel;
@@ -31,8 +32,10 @@ use jev_sdk::Result;
 use jev_sdk::Signal;
 use jev_tui::app;
 use jev_tui::app::Command;
+use jev_tui::app::SessionMeta;
 use jev_tui::app::Update;
 use jev_tui::approval::Answer;
+use jev_tui::terminal::ScreenMode;
 use jev_tui::theme::Theme;
 use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc;
@@ -192,15 +195,7 @@ impl Session {
             messages,
             grace: APPROVAL_GRACE,
         };
-        session.note(
-            format!(
-                "Jev Code - {}\n{}\nPermissions: {} - /help - /exit",
-                session.model,
-                session.workspace.display(),
-                session.mode()
-            ),
-            Tone::Plain,
-        );
+        session.send(Update::Meta(session.meta()));
         session.refresh();
         Ok(session)
     }
@@ -213,12 +208,37 @@ impl Session {
         self.send(Update::Note(text.into(), tone));
     }
 
+    fn notice(&self, text: impl Into<String>, error: bool) {
+        self.send(Update::Notice {
+            text: text.into(),
+            error,
+        });
+    }
+
     fn mode(&self) -> &'static str {
-        if self.auto { "auto" } else { "ask" }
+        if self.auto {
+            "auto"
+        } else if self.confirm_writes {
+            "ask (confirm writes)"
+        } else {
+            "ask"
+        }
+    }
+
+    fn meta(&self) -> SessionMeta {
+        SessionMeta {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            model: self.model.clone(),
+            workspace: self.workspace.display().to_string(),
+            branch: detect_git_branch(&self.workspace),
+            permissions: self.mode().to_owned(),
+            replay: None,
+        }
     }
 
     fn refresh(&self) {
         self.send(Update::Running(self.active.is_some()));
+        self.send(Update::Paste(self.paste.is_some()));
     }
 
     fn permissions(&self) -> String {
@@ -244,7 +264,12 @@ impl Session {
 
     fn event(&mut self, event: HarnessEvent) {
         match &event.body {
-            EventBody::Decision(data) => self.model.clone_from(&data.model),
+            EventBody::Decision(data) => {
+                if !data.model.is_empty() && self.model != data.model {
+                    self.model.clone_from(&data.model);
+                    self.send(Update::Meta(self.meta()));
+                }
+            }
             EventBody::ToolEnd(record) => {
                 if let Some(plan) = record
                     .result
@@ -320,7 +345,7 @@ impl Session {
             active.controller.abort("Cancelled by user.");
             self.settle(false);
         } else {
-            self.note("No run is active.", Tone::Warning);
+            self.notice("No run is active.", true);
         }
     }
 
@@ -466,7 +491,7 @@ impl Session {
                 self.submit_task(prompt).await;
             } else if text == "/abort" {
                 self.paste = None;
-                self.note("Paste discarded.", Tone::Plain);
+                self.notice("Paste discarded.", false);
                 self.refresh();
             } else {
                 paste.push(line);
@@ -478,7 +503,7 @@ impl Session {
                     > INPUT_LIMIT
                 {
                     self.paste = None;
-                    self.note("Paste exceeds 32000 characters; discarded.", Tone::Warning);
+                    self.notice("Paste exceeds 32000 characters; discarded.", true);
                     self.refresh();
                 }
             }
@@ -498,21 +523,21 @@ impl Session {
         }
         if let Some(active) = &self.active {
             if active.kind == Kind::Shell {
-                self.note(
+                self.notice(
                     "A direct command is running. Use /cancel, then submit a task.",
-                    Tone::Warning,
+                    true,
                 );
             } else if text.starts_with('!') {
-                self.note(
+                self.notice(
                     "Wait for the agent, or /cancel before running a direct command.",
-                    Tone::Warning,
+                    true,
                 );
             } else if text.encode_utf16().count() > INPUT_LIMIT {
-                self.note("Update exceeds 32000 characters.", Tone::Warning);
+                self.notice("Update exceeds 32000 characters.", true);
             } else {
                 match self.harness.enqueue(text) {
-                    Ok(()) => self.note("Update queued for the next turn.", Tone::Plain),
-                    Err(error) => self.note(format!("Error: {error}"), Tone::Warning),
+                    Ok(()) => self.notice("Update queued for the next turn.", false),
+                    Err(error) => self.notice(format!("Error: {error}"), true),
                 }
             }
             return;
@@ -522,9 +547,9 @@ impl Session {
             .strip_prefix('!')
             .map_or((Kind::Agent, text), |command| (Kind::Shell, command.trim()));
         if prompt.is_empty() {
-            self.note("Supply a command after !.", Tone::Warning);
+            self.notice("Supply a command after !.", true);
         } else if prompt.encode_utf16().count() > INPUT_LIMIT {
-            self.note("Task exceeds 32000 characters.", Tone::Warning);
+            self.notice("Task exceeds 32000 characters.", true);
         } else {
             self.execute(prompt.to_owned(), kind);
         }
@@ -632,12 +657,11 @@ impl Session {
             }
             "/show" => match self.show(text[command.len()..].trim()).await {
                 Ok(preview) => self.note(preview, Tone::Plain),
-                Err(error) => self.note(format!("Error: {error}"), Tone::Warning),
+                Err(error) => self.notice(format!("Error: {error}"), true),
             },
-            "/clear" if self.active.is_some() => self.note(
-                "Use /cancel and wait for it to stop before /clear.",
-                Tone::Warning,
-            ),
+            "/clear" if self.active.is_some() => {
+                self.notice("Use /cancel and wait for it to stop before /clear.", true)
+            }
             "/clear" => match self.harness.reset() {
                 Ok(()) => {
                     self.history.clear();
@@ -646,33 +670,34 @@ impl Session {
                     self.allowed.clear();
                     self.transcript = Transcript::new();
                     self.send(Update::Clear);
-                    self.note("Fresh conversation. Files and journals kept.", Tone::Plain);
+                    self.notice("Fresh conversation. Files and journals kept.", false);
                 }
-                Err(error) => self.note(format!("Error: {error}"), Tone::Warning),
+                Err(error) => self.notice(format!("Error: {error}"), true),
             },
             "/permissions" => match args.as_slice() {
-                [] => self.note(
+                [] => self.notice(
                     format!(
                         "{}. Use /permissions ask or /permissions auto.",
                         self.permissions()
                     ),
-                    Tone::Plain,
+                    false,
                 ),
                 [mode @ ("ask" | "auto")] => {
                     self.auto = *mode == "auto";
                     if !self.auto {
                         self.allowed.clear();
                     }
-                    self.note(format!("{}.", self.permissions()), Tone::Plain);
+                    self.send(Update::Meta(self.meta()));
+                    self.notice(format!("{}.", self.permissions()), false);
                     self.refresh();
                 }
-                _ => self.note("Use /permissions ask or /permissions auto.", Tone::Warning),
+                _ => self.notice("Use /permissions ask or /permissions auto.", true),
             },
             "/paste" => {
                 self.paste = Some(Vec::new());
-                self.note(
+                self.notice(
                     "Paste a multiline task. /end submits; /abort discards.",
-                    Tone::Plain,
+                    false,
                 );
                 self.refresh();
             }
@@ -681,12 +706,9 @@ impl Session {
                     self.transcript.trace(count.min(20));
                     self.send(Update::Trace(count.min(20)));
                 }
-                _ => self.note("Use /trace [n].", Tone::Warning),
+                _ => self.notice("Use /trace [n].", true),
             },
-            _ => self.note(
-                format!("Unknown command {command}. Use /help."),
-                Tone::Warning,
-            ),
+            _ => self.notice(format!("Unknown command {command}. Use /help."), true),
         }
     }
 
@@ -716,6 +738,42 @@ impl Session {
             .join("\n");
         Ok(format!("+- {path}\n{body}\n+- {foot}"))
     }
+}
+
+pub(crate) fn detect_git_branch(workspace: &Path) -> Option<String> {
+    if !workspace.is_dir() {
+        return None;
+    }
+    let root = std::fs::canonicalize(workspace).ok()?;
+    for dir in root.ancestors() {
+        let dot_git = dir.join(".git");
+        let git_dir = if dot_git.is_dir() {
+            dot_git
+        } else if dot_git.is_file() {
+            let content = std::fs::read_to_string(&dot_git).ok()?;
+            let raw = content.lines().next()?.strip_prefix("gitdir:")?.trim();
+            if raw.is_empty() {
+                return None;
+            }
+            let path = Path::new(raw);
+            if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                dir.join(path)
+            }
+        } else {
+            continue;
+        };
+        let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
+        let branch = head
+            .trim()
+            .strip_prefix("ref:")?
+            .trim()
+            .strip_prefix("refs/heads/")?
+            .trim();
+        return (!branch.is_empty()).then(|| branch.to_owned());
+    }
+    None
 }
 
 fn millis(started: Instant) -> u64 {
@@ -807,11 +865,12 @@ pub async fn run(
     yes: bool,
     confirm_writes: bool,
     theme: Theme,
+    mode: ScreenMode,
 ) -> Result<u8> {
     let (updates, receiver) = ui_channel::channel();
     let (commands, input) = ui_channel::channel();
     let mut session = Session::new(options, model, yes, confirm_writes, updates)?;
-    let mut ui = tokio::task::spawn_blocking(move || app::run(theme, &receiver, &commands));
+    let mut ui = tokio::task::spawn_blocking(move || app::run(theme, mode, receiver, commands));
     session.submit(initial_prompt).await;
     let mut poll = tokio::time::interval(Duration::from_millis(20));
 

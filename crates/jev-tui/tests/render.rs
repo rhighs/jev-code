@@ -1,12 +1,24 @@
-use jev_core::transcript::{SessionEvent, Tone, Transcript};
+use jev_core::diff::diff_lines;
+use jev_core::transcript::{Body, Item, SessionEvent, Tone, ToolItem, ToolStatus, Transcript};
 use jev_core::types::HarnessEvent;
-use jev_tui::render::{Ctx, item, live};
-use jev_tui::theme::{ColorTier, GlyphTier, Theme};
+use jev_tui::app::{App, Command, SessionMeta, Update};
+use jev_tui::approval::Answer;
+use jev_tui::composer::POPUP_ROWS;
+use jev_tui::render::{Ctx, live_item, transcript_lines, working};
+use jev_tui::terminal::ScreenMode;
+use jev_tui::theme::{ColorTier, GlyphTier, Role, Theme};
 use ratatui::backend::TestBackend;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::style::Modifier;
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use ratatui::{Terminal, buffer::Buffer};
 use serde_json::json;
+use std::time::{Duration, Instant};
+
+fn dark() -> Theme {
+    Theme::new(ColorTier::TrueColor, GlyphTier::Blocks)
+}
 
 fn mono() -> Theme {
     Theme::new(ColorTier::Mono, GlyphTier::Blocks)
@@ -28,6 +40,14 @@ fn draw(lines: Vec<Line<'static>>, width: u16) -> Vec<String> {
     rows(terminal.backend().buffer())
 }
 
+fn draw_app(app: &mut App, width: u16, height: u16, now: Instant) -> Vec<String> {
+    let mut terminal =
+        Terminal::new(TestBackend::new(width, height)).unwrap_or_else(|never| match never {});
+    let drawn = terminal.draw(|frame| app.render(frame, now));
+    assert!(drawn.is_ok());
+    rows(terminal.backend().buffer())
+}
+
 fn rows(buffer: &Buffer) -> Vec<String> {
     let width = usize::from(buffer.area.width);
     buffer
@@ -43,10 +63,16 @@ fn rows(buffer: &Buffer) -> Vec<String> {
         .collect()
 }
 
+fn key(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+fn ctrl(ch: char) -> KeyEvent {
+    KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL)
+}
+
 #[test]
 fn app_trace_shows_only_the_requested_decisions() -> Result<(), String> {
-    use jev_tui::app::{App, Update};
-
     let mut app = App::new(mono());
     for event in events()? {
         app.update(Update::Harness(Box::new(event)));
@@ -54,15 +80,15 @@ fn app_trace_shows_only_the_requested_decisions() -> Result<(), String> {
     let _ = app.printable(100);
     app.update(Update::Trace(2));
     let text = draw(app.printable(100), 100).join("\n");
-    assert!(text.contains("trace · 2 decisions"), "{text}");
+    assert!(text.contains("● trace  2 decisions"), "{text}");
+    assert!(text.contains("⎿ "), "{text}");
     assert_eq!(text.matches("action →").count(), 2, "{text}");
+    assert!(!text.contains(" · "), "{text}");
     Ok(())
 }
 
 #[test]
 fn app_new_run_resets_counts_and_keeps_earlier_scrollback() -> Result<(), String> {
-    use jev_tui::app::{App, Update};
-
     let mut app = App::new(mono());
     app.update(Update::Note("Earlier note".to_owned(), Tone::Plain));
     let events = events()?;
@@ -91,7 +117,8 @@ fn app_new_run_resets_counts_and_keeps_earlier_scrollback() -> Result<(), String
         "{text}"
     );
     assert_eq!(text.matches("Follow-up task").count(), 1, "{text}");
-    assert!(text.contains("[completed]"), "{text}");
+    assert!(text.contains("● completed"), "{text}");
+    assert!(!text.contains(" · "), "{text}");
     Ok(())
 }
 
@@ -104,32 +131,29 @@ fn replays_a_recorded_run_into_the_transcript() -> Result<(), String> {
     }
     assert!(transcript.live.is_none());
     assert_eq!(transcript.files, ["hello.txt"]);
-    let ctx = Ctx::new(mono(), 60);
-    let lines = transcript
-        .items
-        .iter()
-        .flat_map(|entry| item(entry, ctx))
-        .collect();
-    let screen = draw(lines, 60);
+    let ctx = Ctx::new(dark(), 70, 0.0, false);
+    let lines = transcript_lines(&transcript.items, ctx);
+    let screen = draw(lines, 70);
     let text = screen.join("\n");
-    assert_eq!(screen[0], "› Write hello into hello.txt and print it.");
-    assert!(screen[1].starts_with("── turn 1 · 0 files"), "{text}");
-    assert!(text.contains("✓ write_file hello.txt · "), "{text}");
-    assert!(text.contains("  │   1  hello"), "{text}");
-    assert!(text.contains("✓ bash "), "{text}");
-    assert!(text.contains("[completed]"), "{text}");
-    assert!(text.contains("  Wrote hello.txt."), "{text}");
+    assert_eq!(screen[0], " › Write hello into hello.txt and print it.");
+    assert!(text.contains("── turn 1  0 files"), "{text}");
+    assert!(text.contains("● write_file hello.txt"), "{text}");
+    assert!(text.contains("⎿   1  hello"), "{text}");
+    assert!(text.contains("● bash $ "), "{text}");
+    assert!(text.contains("● completed"), "{text}");
+    assert!(text.contains("Wrote hello.txt."), "{text}");
     assert!(
         text.lines()
             .last()
             .is_some_and(|line| line.contains("run <run>")),
         "{text}"
     );
+    assert!(!text.contains(" · "), "{text}");
     Ok(())
 }
 
 #[test]
-fn live_card_streams_source_and_decision_strip() -> Result<(), String> {
+fn live_card_streams_source_and_working_strip() -> Result<(), String> {
     let events = events()?;
     let mut transcript = Transcript::new();
     let mut snapshot = None;
@@ -145,126 +169,316 @@ fn live_card_streams_source_and_decision_strip() -> Result<(), String> {
     }
     let state = snapshot.expect("expected live write_file snapshot");
     let current = state.live.as_ref().expect("expected live state");
-    let screen = draw(live(current, &state, Ctx::new(mono(), 60), 8, 0), 60);
-    assert_eq!(screen[0], "◐ write_file hello.txt · running · 10 req");
-    assert_eq!(screen[1], "  │   1  hello", "{screen:?}");
+    let ctx = Ctx::new(dark(), 64, 0.0, false);
+    let card_rows = draw(live_item(current, ctx), 64);
     assert!(
-        screen.last().is_some_and(|line| line.contains(" req")),
-        "{screen:?}"
+        card_rows[0].contains("● write_file hello.txt"),
+        "{card_rows:?}"
     );
+    assert!(card_rows[1].contains("⎿   1  hello"), "{card_rows:?}");
+
+    let strip = working(&state, true, 1400.0, 64, 160.0, dark()).expect("working strip");
+    let strip_text = strip.to_string();
+    assert!(strip_text.contains("1.4s"), "{strip_text}");
+    assert!(strip_text.contains("ctrl+c cancel"), "{strip_text}");
+    assert!(!strip_text.contains(" · "), "{strip_text}");
     Ok(())
 }
 
 #[test]
-fn approval_preview_shows_pending_write() {
-    let mut transcript = Transcript::new();
-    let args = json!({"path": "src/a.rs", "content": "fn a() {}\n"})
+fn approval_form_renders_inside_composer_box_and_supports_navigation_and_hotkeys() {
+    let mut app = App::new(dark());
+    let t0 = Instant::now();
+    let args = json!({"command": "cargo test"})
         .as_object()
         .cloned()
-        .expect("expected JSON object");
-    transcript.apply_session(&SessionEvent::Permission {
-        tool: "write_file".into(),
-        args,
-    });
-    let current = transcript.live.as_ref().expect("expected live state");
-    let screen = draw(live(current, &transcript, Ctx::new(mono(), 50), 8, 0), 50);
-    assert_eq!(screen[0], "? write_file src/a.rs · needs approval · 0 req");
-    assert_eq!(screen[1], "  │   1  fn a() {}");
-    assert_eq!(screen[2], "⠋ choosing…");
+        .expect("JSON object");
+    app.update_at(
+        Update::Session(SessionEvent::Permission {
+            tool: "bash".into(),
+            args,
+        }),
+        t0,
+    );
+    let screen = draw_app(&mut app, 76, 20, t0);
+    let text = screen.join("\n");
+    assert!(text.contains("╭─ permission "), "{text}");
+    assert!(text.contains("● Allow bash cargo test?"), "{text}");
+    assert!(text.contains("› 1. Allow once"), "{text}");
+    assert!(text.contains("  2. Always allow bash"), "{text}");
+    assert!(text.contains("  3. Deny"), "{text}");
+    assert!(
+        text.contains("↑↓ select   1-3 choose   enter confirm   esc deny"),
+        "{text}"
+    );
+    assert!(text.contains("awaiting approval"), "{text}");
+
+    assert_eq!(app.handle_key(key(KeyCode::Char('y')), t0), None);
+    app.mark_drawn(t0);
+    assert_eq!(
+        app.handle_key(key(KeyCode::Char('y')), t0 + Duration::from_millis(100)),
+        None
+    );
+
+    let ready = t0 + Duration::from_millis(500);
+    assert_eq!(app.handle_key(key(KeyCode::Down), ready), None);
+    let moved = draw_app(&mut app, 76, 20, ready).join("\n");
+    assert!(moved.contains("› 2. Always allow bash"), "{moved}");
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter), ready),
+        Some(Command::Answer(Answer::Always))
+    );
+    assert_eq!(
+        app.handle_key(key(KeyCode::Char('1')), ready),
+        Some(Command::Answer(Answer::Allow))
+    );
+    assert_eq!(
+        app.handle_key(key(KeyCode::Char('3')), ready),
+        Some(Command::Answer(Answer::Deny))
+    );
+    assert_eq!(
+        app.handle_key(key(KeyCode::Char('y')), ready),
+        Some(Command::Answer(Answer::Allow))
+    );
+    assert_eq!(
+        app.handle_key(key(KeyCode::Char('a')), ready),
+        Some(Command::Answer(Answer::Always))
+    );
+    assert_eq!(
+        app.handle_key(key(KeyCode::Char('n')), ready),
+        Some(Command::Answer(Answer::Deny))
+    );
+    assert_eq!(
+        app.handle_key(key(KeyCode::Esc), ready),
+        Some(Command::Answer(Answer::Deny))
+    );
 }
 
 #[test]
-fn ascii_tier_and_narrow_width_stay_inside_the_frame() -> Result<(), String> {
-    let theme = Theme::new(ColorTier::Ansi16, GlyphTier::Ascii);
-    let mut transcript = Transcript::new();
-    for event in &events()? {
-        transcript.apply(event);
+fn diff_emphasis_and_ctrl_o_expand_toggle() {
+    let before = "ctx1\nctx2\nlet val = 1;\nmid1\nmid2\nmid3\nmid4\nmid5\nold_tail\n";
+    let after = "ctx1\nctx2\nlet val = 99;\nmid1\nmid2\nmid3\nmid4\nmid5\nnew_tail\n";
+    let hunk = diff_lines(before, after, 2);
+    let item = Item::Tool(ToolItem {
+        turn: 1,
+        status: ToolStatus::Done,
+        tool: "edit_file".to_owned(),
+        target: "src/lib.rs".to_owned(),
+        body: Some(Body::Diff {
+            path: "src/lib.rs".to_owned(),
+            hunk,
+        }),
+        started_ms: 0,
+        duration_ms: Some(150),
+        requests: 2,
+        exit_code: None,
+        host: false,
+    });
+
+    let theme = dark();
+    let compact = transcript_lines(std::slice::from_ref(&item), Ctx::new(theme, 80, 0.0, false));
+    let compact_text: Vec<String> = compact.iter().map(ToString::to_string).collect();
+    assert!(compact_text[0].contains("+2 −2"), "{compact_text:?}");
+    assert!(
+        compact_text.iter().any(|l| l.contains("───")),
+        "{compact_text:?}"
+    );
+    assert!(
+        !compact_text.iter().any(|l| l.contains("ctx1")),
+        "{compact_text:?}"
+    );
+    assert!(
+        compact[1].spans.iter().any(|s| {
+            s.content == "1"
+                && s.style.add_modifier.contains(Modifier::REVERSED)
+                && s.style.fg == theme.fg(Role::DiffRemovedEmphasis)
+        }),
+        "{:?}",
+        compact[1]
+    );
+    assert!(
+        compact[2].spans.iter().any(|s| {
+            s.content == "99"
+                && s.style.add_modifier.contains(Modifier::REVERSED)
+                && s.style.fg == theme.fg(Role::DiffAddedEmphasis)
+        }),
+        "{:?}",
+        compact[2]
+    );
+
+    let mut app = App::new(theme);
+    app.transcript.items.push(item);
+    let t0 = Instant::now();
+    let before_toggle = draw_app(&mut app, 80, 24, t0).join("\n");
+    assert!(!before_toggle.contains("calls expanded"), "{before_toggle}");
+    assert!(!before_toggle.contains("ctx1"), "{before_toggle}");
+
+    assert_eq!(app.handle_key(ctrl('o'), t0), None);
+    assert!(app.expanded());
+    let after_toggle = draw_app(&mut app, 80, 24, t0).join("\n");
+    assert!(after_toggle.contains("calls expanded"), "{after_toggle}");
+    assert!(after_toggle.contains("ctx1"), "{after_toggle}");
+}
+
+#[test]
+fn fullscreen_renders_welcome_popup_notice_and_scrollback() {
+    let mut app = App::new(dark());
+    let t0 = Instant::now();
+    app.update_at(
+        Update::Meta(SessionMeta {
+            version: "0.4.0".to_owned(),
+            model: "typesafe/jev-v1".to_owned(),
+            workspace: "/tmp/jev-project".to_owned(),
+            branch: Some("main".to_owned()),
+            permissions: "ask".to_owned(),
+            replay: None,
+        }),
+        t0,
+    );
+    app.update_at(
+        Update::Notice {
+            text: "saved".to_owned(),
+            error: false,
+        },
+        t0,
+    );
+
+    let idle = draw_app(&mut app, 88, 22, t0).join("\n");
+    assert!(idle.contains("jev code 0.4.0"), "{idle}");
+    assert!(idle.contains("/help"), "{idle}");
+    assert!(idle.contains("ctrl+o expand"), "{idle}");
+    assert!(idle.contains("╭"), "{idle}");
+    assert!(idle.contains("╰"), "{idle}");
+    assert!(idle.contains("saved"), "{idle}");
+    assert!(idle.contains("› █describe a task, or /help"), "{idle}");
+    assert!(idle.contains("typesafe/jev-v1"), "{idle}");
+
+    assert_eq!(app.handle_key(key(KeyCode::Char('/')), t0), None);
+    let with_popup = draw_app(&mut app, 88, 22, t0).join("\n");
+    assert!(with_popup.contains("› /help"), "{with_popup}");
+    assert_eq!(app.composer.popup_lines(88, dark()).len(), POPUP_ROWS);
+
+    assert_eq!(app.handle_key(key(KeyCode::Esc), t0), None);
+    assert_eq!(
+        app.handle_key(ctrl('c'), t0),
+        Some(Command::Interrupt { draft: true })
+    );
+    assert!(app.composer.is_empty());
+
+    for i in 0..30 {
+        app.update_at(Update::Note(format!("log entry {i}"), Tone::Plain), t0);
     }
-    transcript.trace(2);
-    let lines: Vec<Line<'static>> = transcript
-        .items
-        .iter()
-        .flat_map(|entry| item(entry, Ctx::new(theme, 24)))
-        .collect();
-    assert!(lines.iter().all(|line| line.width() <= 24));
-    let screen = draw(lines, 24).join("\n");
-    assert!(screen.contains("+ write_file"), "{screen}");
-    assert!(!screen.contains('│'), "{screen}");
-    assert!(!screen.contains('·'), "{screen}");
-    assert!(!screen.contains('…'), "{screen}");
-    assert!(!screen.contains('→'), "{screen}");
-    let args = json!({"command": "cargo test"})
-        .as_object()
-        .cloned()
-        .expect("expected JSON object");
-    let mut pending = Transcript::new();
-    pending.apply_session(&SessionEvent::Permission {
-        tool: "bash".into(),
-        args,
-    });
-    let current = pending.live.as_ref().expect("expected live state");
-    let live_screen = draw(live(current, &pending, Ctx::new(theme, 60), 8, 0), 60).join("\n");
-    assert!(live_screen.contains("choosing..."), "{live_screen}");
-    assert!(!live_screen.contains('·'), "{live_screen}");
-    assert!(!live_screen.contains('…'), "{live_screen}");
-    let overlay = draw(jev_tui::approval::overlay(current, theme, 60, false), 60).join("\n");
-    assert!(overlay.contains("y allow - n deny - a always"), "{overlay}");
-    assert!(!overlay.contains('·'), "{overlay}");
-    Ok(())
+    let _ = draw_app(&mut app, 88, 20, t0);
+    assert_eq!(app.handle_key(key(KeyCode::PageUp), t0), None);
+    assert!(app.scroll_offset() > 0);
+    let scrolled = draw_app(&mut app, 88, 20, t0).join("\n");
+    assert!(scrolled.contains("rows below"), "{scrolled}");
+    assert!(scrolled.contains("latest (end)"), "{scrolled}");
+
+    assert_eq!(app.handle_key(key(KeyCode::End), t0), None);
+    assert_eq!(app.scroll_offset(), 0);
 }
 
 #[test]
-fn app_screen_shows_approval_overlay_above_the_composer() {
-    use jev_tui::app::{App, Command, Update};
-    use jev_tui::approval::Answer;
-    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-
-    let mut app = App::new(mono());
-    let args = json!({"command": "cargo test"})
-        .as_object()
-        .cloned()
-        .expect("expected JSON object");
-    app.update(Update::Session(SessionEvent::Permission {
-        tool: "bash".into(),
-        args,
-    }));
-    let screen = app.screen(50);
-    assert_eq!(screen.cursor, (2, 5));
-    let rows = draw(screen.lines, 50);
-    assert_eq!(
-        rows,
-        [
-            "? bash cargo test · needs approval · 0 req",
-            "⠋ choosing…",
-            "─".repeat(50).as_str(),
-            "? Allow bash cargo test?",
-            "  y allow · n deny · a always",
-            "› describe a task, or /help",
-        ]
-    );
-    let key = |ch| KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE);
-    assert_eq!(app.key(key('y')), Some(Command::Answer(Answer::Allow)));
-    assert_eq!(app.key(key('h')), None);
-    assert_eq!(app.key(key('y')), None);
-    let drafting = draw(app.screen(70).lines, 70);
-    assert_eq!(
-        drafting[4],
-        "  send or erase your line, then y allow · n deny · a always"
-    );
-}
-
-#[test]
-fn app_prints_finished_items_once() -> Result<(), String> {
-    use jev_tui::app::{App, Update};
-
-    let mut app = App::new(mono());
+fn inline_mode_prints_finished_items_once_and_renders_viewport() -> Result<(), String> {
+    let mut app = App::with_mode(mono(), ScreenMode::Inline);
     for event in events()? {
         app.update(Update::Harness(Box::new(event)));
     }
-    let first = app.printable(60);
-    assert!(first.len() > 10);
-    assert!(app.printable(60).is_empty());
-    let idle = draw(app.screen(60).lines, 60);
-    assert_eq!(idle, ["› describe a task, or /help"]);
+    let first = app.printable(70);
+    assert!(first.len() > 8);
+    assert!(app.printable(70).is_empty());
+
+    let t0 = Instant::now();
+    let inline = draw_app(&mut app, 70, 8, t0).join("\n");
+    assert!(inline.contains("╭"), "{inline}");
+    assert!(inline.contains("› █"), "{inline}");
+    assert!(!inline.contains("describe a task"), "{inline}");
+    assert!(inline.contains("╰"), "{inline}");
+    Ok(())
+}
+
+#[test]
+fn ascii_tier_and_narrow_width_have_zero_unicode_leaks() -> Result<(), String> {
+    let theme = Theme::new(ColorTier::Ansi16, GlyphTier::Ascii);
+    let t0 = Instant::now();
+    let mut app = App::new(theme);
+    app.update_at(
+        Update::Meta(SessionMeta {
+            version: "0.4.0".to_owned(),
+            model: "typesafe/jev-v1".to_owned(),
+            workspace: "/tmp/demo-workspace".to_owned(),
+            branch: Some("main".to_owned()),
+            permissions: "ask".to_owned(),
+            replay: None,
+        }),
+        t0,
+    );
+
+    for (w, h) in [(80, 22), (40, 14), (24, 12)] {
+        let banner_screen = draw_app(&mut app, w, h, t0).join("\n");
+        assert!(banner_screen.is_ascii(), "banner {w}x{h}:\n{banner_screen}");
+    }
+
+    for event in events()? {
+        app.update_at(Update::Harness(Box::new(event)), t0);
+    }
+    app.update_at(Update::Trace(2), t0);
+    app.transcript.items.push(Item::Tool(ToolItem {
+        turn: 2,
+        status: ToolStatus::Done,
+        tool: "edit_file".to_owned(),
+        target: "a.rs".to_owned(),
+        body: Some(Body::Diff {
+            path: "a.rs".to_owned(),
+            hunk: diff_lines("a\nb\n1\n2\n3\n4\nc\n", "a\nB\n1\n2\n3\n4\nC\n", 1),
+        }),
+        started_ms: 0,
+        duration_ms: Some(200),
+        requests: 1,
+        exit_code: None,
+        host: false,
+    }));
+
+    let transcript_screen = draw_app(&mut app, 32, 24, t0).join("\n");
+    assert!(
+        transcript_screen.is_ascii(),
+        "transcript:\n{transcript_screen}"
+    );
+    assert!(!transcript_screen.contains(" · "), "{transcript_screen}");
+
+    let _ = app.handle_key(key(KeyCode::PageUp), t0);
+    app.update_at(
+        Update::Notice {
+            text: "a · b → c".to_owned(),
+            error: false,
+        },
+        t0,
+    );
+    let scrolled = draw_app(&mut app, 48, 18, t0).join("\n");
+    assert!(scrolled.is_ascii(), "scrolled:\n{scrolled}");
+
+    let _ = app.handle_key(key(KeyCode::End), t0);
+    let _ = app.handle_key(key(KeyCode::Char('/')), t0);
+    let popup_screen = draw_app(&mut app, 48, 18, t0).join("\n");
+    assert!(popup_screen.is_ascii(), "popup:\n{popup_screen}");
+
+    let args = json!({"command": "cargo test"})
+        .as_object()
+        .cloned()
+        .expect("JSON object");
+    app.update_at(
+        Update::Session(SessionEvent::Permission {
+            tool: "bash".into(),
+            args,
+        }),
+        t0,
+    );
+    let approval_screen = draw_app(&mut app, 60, 20, t0).join("\n");
+    assert!(approval_screen.is_ascii(), "approval:\n{approval_screen}");
+    assert!(
+        approval_screen.contains("^v select   1-3 choose   enter confirm   esc deny"),
+        "{approval_screen}"
+    );
     Ok(())
 }

@@ -1,8 +1,11 @@
 pub mod app;
 pub mod approval;
+pub mod banner;
 pub mod composer;
+pub mod diff;
 pub mod highlight;
 pub mod layout;
+pub mod link;
 pub mod markdown;
 pub mod render;
 pub mod terminal;

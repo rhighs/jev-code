@@ -23,6 +23,8 @@ pub struct Args {
     #[arg(long)]
     pub interactive: bool,
     #[arg(long)]
+    pub inline: bool,
+    #[arg(long)]
     pub confirm_writes: bool,
     #[arg(long)]
     pub no_journal: bool,
@@ -176,7 +178,11 @@ mod tests {
         let args = Args::parse_from(["jev-code"])?;
         assert!(args.interactive(true));
         assert!(!args.interactive(false));
+        assert!(!args.inline);
         assert_eq!(args.max_turns, None);
+        let inline = Args::parse_from(["jev-code", "--inline"])?;
+        assert!(inline.inline);
+        assert!(inline.interactive(true));
         for argv in [
             vec!["jev-code", "--interactive", "--print"],
             vec!["jev-code", "--interactive", "--prompt-file", "-"],
