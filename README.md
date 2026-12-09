@@ -31,7 +31,7 @@ export PATH="$HOME/.local/bin:$PATH"
 
 Re-run to update, or build from source with `cargo install --path crates/jev-code`. Configure a decision backend with `jev-code login` (`TYPESAFE_API_KEY`) or set `OPENAI_API_KEY`, `GEMINI_API_KEY`, `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID`, or `OPENAI_COMPAT_BASE_URL` with `--provider`.
 
-Agent skill: `npx skills add rhighs/jev-code`
+Agent skill: [skills/jev-code/SKILL.md](skills/jev-code/SKILL.md)
 
 ## Quickstart
 

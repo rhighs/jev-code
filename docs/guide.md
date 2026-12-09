@@ -24,7 +24,7 @@ The installer verifies the release SHA-256 checksum. Re-run to update, or build 
 | `openai` | `luna`, `gpt-6-luna` | `gpt-6-luna` | `https://api.openai.com` | `OPENAI_API_KEY` |
 | `gemini` | `google`, `gemini-decision-1` | `gemini-decision-1` | `https://generativelanguage.googleapis.com` | `GEMINI_API_KEY` or `GOOGLE_API_KEY` |
 | `cloudflare` | `cf`, `clef`, `workers-ai` | `@cf/cloudflare/clef` | `https://api.cloudflare.com` | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` |
-| `openai-compat` | `compat`, `local`, `vllm`, `openrouter` | `gpt-4o-mini` | `http://127.0.0.1:8000` | `OPENAI_COMPAT_BASE_URL` (optional `OPENAI_COMPAT_API_KEY`) |
+| `openai-compat` | `compat`, `local`, `vllm`, `openrouter` | `gpt-6.2-sol` | `http://127.0.0.1:8000` | `OPENAI_COMPAT_BASE_URL` (optional `OPENAI_COMPAT_API_KEY`) |
 
 Each provider also accepts per-provider model and base URL environment variables (`TYPESAFE_DEFAULT_MODEL`, `TYPESAFE_BASE_URL`, `OPENAI_MODEL`, `OPENAI_BASE_URL`, `GEMINI_MODEL`, `GEMINI_BASE_URL`, `CLOUDFLARE_MODEL`, `CLOUDFLARE_BASE_URL`, `OPENAI_COMPAT_MODEL`, `OPENAI_COMPAT_BASE_URL`).
 

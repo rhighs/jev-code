@@ -210,7 +210,7 @@ fn dialect(typed: bool) -> Dialect {
         id: if typed { "typescript" } else { "javascript" },
         name: if typed { "TypeScript" } else { "JavaScript" },
         extensions: if typed { &[".ts", ".tsx", ".mts", ".cts"] } else { &[".js", ".mjs", ".cjs", ".jsx"] },
-        languages: if typed { &["typescript", "ts"] } else { &["javascript", "js", "node"] },
+        languages: if typed { &["typescript", "ts"] } else { &["javascript", "js"] },
         keywords: "break case catch class const continue debugger default delete do else enum export extends false finally for function if import in instanceof new null return super switch this throw true try typeof var void while with yield let static implements interface package private protected public await async of undefined NaN Infinity".split_whitespace().map(str::to_owned).collect(),
         builtins: IndexMap::from([
             ("String".into(), builtin(1, ValueType::String, vec![])),

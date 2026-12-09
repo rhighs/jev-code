@@ -37,10 +37,10 @@ const PATH_DOMAIN: [&str; 19] = [
 ];
 const COMMAND_DOMAIN: [&str; 19] = [
     "python3 ",
-    "node ",
-    "pnpm test",
-    "pnpm run build",
-    "pnpm run typecheck",
+    "bun ",
+    "bun test",
+    "bun run build",
+    "bun run typecheck",
     "pytest",
     "python3 -m py_compile ",
     "printf ",

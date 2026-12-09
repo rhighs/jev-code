@@ -17,7 +17,7 @@ use crate::providers::{
 use crate::signal::Signal;
 
 pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:8000";
-pub const DEFAULT_MODEL: &str = "gpt-4o-mini";
+pub const DEFAULT_MODEL: &str = "gpt-6.2-sol";
 const SYSTEM_PROMPT: &str = "You are a deterministic decision engine. Return a JSON object answering every question key strictly according to the schema: exact option string for choice questions, probability in [0, 1] for noul questions, and integer score index in [0, N-1] for score questions.";
 
 #[derive(Clone, Debug, Default)]
@@ -528,19 +528,19 @@ mod tests {
     #[tokio::test]
     async fn sends_optional_bearer_token_handles_v1_base_url_and_works_with_decisions() {
         let choice_reply = json!({
-            "model": "gpt-4o-mini",
+            "model": "gpt-6.2-sol",
             "choices": [{ "message": { "content": r#"{"selection":"b"}"# } }],
             "usage": { "prompt_tokens": 15, "completion_tokens": 3 }
         })
         .to_string();
         let noul_reply = json!({
-            "model": "gpt-4o-mini",
+            "model": "gpt-6.2-sol",
             "choices": [{ "message": { "content": "```json\n{\"verdict\": 0.72}\n```" } }],
             "usage": { "prompt_tokens": 12, "completion_tokens": 2 }
         })
         .to_string();
         let score_reply = json!({
-            "model": "gpt-4o-mini",
+            "model": "gpt-6.2-sol",
             "choices": [{ "message": { "content": r#"{"rating":1}"# } }],
             "usage": { "prompt_tokens": 14, "completion_tokens": 2 }
         })
@@ -601,12 +601,12 @@ mod tests {
     #[tokio::test]
     async fn refusal_and_out_of_enum_choice_return_422() {
         let refusal = json!({
-            "model": "gpt-4o-mini",
+            "model": "gpt-6.2-sol",
             "choices": [{ "message": { "content": null, "refusal": "cannot answer" } }]
         })
         .to_string();
         let bad_choice = json!({
-            "model": "gpt-4o-mini",
+            "model": "gpt-6.2-sol",
             "choices": [{ "message": { "content": r#"{"pick":"unknown"}"# } }]
         })
         .to_string();

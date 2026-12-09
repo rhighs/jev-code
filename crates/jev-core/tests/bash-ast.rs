@@ -214,10 +214,10 @@ async fn validation_rejects_bad_syntax_and_cancellation() {
 async fn file_plans_cover_every_supported_runtime_and_exact_commands() {
     for (file, expected) in [
         ("main.py", "'python3' 'main.py'"),
-        ("main.js", "'node' 'main.js'"),
-        ("main.mjs", "'node' 'main.mjs'"),
-        ("main.cjs", "'node' 'main.cjs'"),
-        ("main.ts", "'node' '--experimental-strip-types' 'main.ts'"),
+        ("main.js", "'bun' 'main.js'"),
+        ("main.mjs", "'bun' 'main.mjs'"),
+        ("main.cjs", "'bun' 'main.cjs'"),
+        ("main.ts", "'bun' 'main.ts'"),
         ("main.sh", "'bash' 'main.sh'"),
         ("main.rb", "'ruby' 'main.rb'"),
         ("main.lua", "'lua' 'main.lua'"),

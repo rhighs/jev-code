@@ -29,7 +29,7 @@ From a source checkout, install with `cargo install --path crates/jev-code`.
 | `openai` | `gpt-6-luna` | `OPENAI_API_KEY` |
 | `gemini` | `gemini-decision-1` | `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) |
 | `cloudflare` | `@cf/cloudflare/clef` | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` |
-| `openai-compat` | `gpt-4o-mini` | `OPENAI_COMPAT_BASE_URL` (optional `OPENAI_COMPAT_API_KEY`) |
+| `openai-compat` | `gpt-6.2-sol` | `OPENAI_COMPAT_BASE_URL` (optional `OPENAI_COMPAT_API_KEY`) |
 
 `jev-code login` stores credentials in `~/.config/jev-code/config.json` (mode `600`). A project `.env` auto-loads only `TYPESAFE_API_KEY`, `TYPESAFE_DEFAULT_MODEL`, `NO_COLOR`, `JEV_PROVIDER`, `JEV_MODEL`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `OPENAI_COMPAT_API_KEY`. Custom `*_BASE_URL` overrides work only as process environment variables.
 

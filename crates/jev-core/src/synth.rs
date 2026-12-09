@@ -49,7 +49,7 @@ const LANGUAGES: [LanguageSpec; 9] = [
     LanguageSpec {
         id: "javascript",
         extensions: &[".js", ".mjs", ".cjs", ".jsx"],
-        aliases: &["javascript", "js", "node", "mjs", "cjs", "jsx"],
+        aliases: &["javascript", "js", "mjs", "cjs", "jsx"],
         default_path: "main.js",
         validator: "oxc_parser",
     },

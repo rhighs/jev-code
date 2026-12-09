@@ -300,11 +300,8 @@ pub async fn plan_text(
                 if file.ends_with(".py") {
                     commands.push(format!("python3 {}", quote(file)));
                 }
-                if JS_PATH.is_match(file) {
-                    commands.push(format!("node {}", quote(file)));
-                }
-                if file.ends_with(".ts") {
-                    commands.push(format!("node --experimental-strip-types {}", quote(file)));
+                if JS_PATH.is_match(file) || file.ends_with(".ts") {
+                    commands.push(format!("bun {}", quote(file)));
                 }
                 if file.ends_with(".sh") {
                     commands.push(format!("bash {}", quote(file)));

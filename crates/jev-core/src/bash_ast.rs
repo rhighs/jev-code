@@ -21,7 +21,7 @@ static EXACT: Pattern = Pattern::new(r"`([^`\n]+)`");
 static WORDS: Pattern = Pattern::new(r"[\p{L}\p{N}_./=-]+");
 static LITERALS: Pattern = Pattern::new(r#""([^"\n]+)"|'([^'\n]+)'|`([^`\n]+)`"#);
 static PROGRAM: Pattern = Pattern::new(r"^[A-Za-z_][A-Za-z0-9_./-]*$");
-static NODE: Pattern = Pattern::new(r"\.[cm]?js$");
+static JS_FILE: Pattern = Pattern::new(r"\.[cm]?js$");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BinaryOperator {
@@ -464,8 +464,8 @@ fn verification_plans(files: &IndexSet<String>, objective: &str) -> Vec<BashAst>
             .map_or(file.as_str(), |(base, _)| base);
         let program = if file.ends_with(".py") {
             Some("python3")
-        } else if NODE.is_match(file) || file.ends_with(".ts") {
-            Some("node")
+        } else if JS_FILE.is_match(file) || file.ends_with(".ts") {
+            Some("bun")
         } else if file.ends_with(".sh") {
             Some("bash")
         } else if file.ends_with(".rb") {
@@ -478,9 +478,7 @@ fn verification_plans(files: &IndexSet<String>, objective: &str) -> Vec<BashAst>
             None
         };
         if let Some(program) = program {
-            let args = if file.ends_with(".ts") {
-                vec!["--experimental-strip-types".into(), file.clone()]
-            } else if file.ends_with(".go") {
+            let args = if file.ends_with(".go") {
                 vec!["run".into(), file.clone()]
             } else {
                 vec![file.clone()]
@@ -550,8 +548,8 @@ pub async fn generate_bash_ast(
     let plans = verification_plans(&files, &objective);
     let words = WORDS.find_all(&objective);
     let programs = [
-        "python3", "node", "npm", "git", "ls", "cat", "printf", "echo", "test", "bash", "pytest",
-        "rg", "find", "pwd", "wc", "head", "tail", "sed", "awk", "mkdir", "cp", "mv", "rm", "curl",
+        "python3", "bun", "git", "ls", "cat", "printf", "echo", "test", "bash", "pytest", "rg",
+        "find", "pwd", "wc", "head", "tail", "sed", "awk", "mkdir", "cp", "mv", "rm", "curl",
         "cargo", "go", "make",
     ]
     .into_iter()
