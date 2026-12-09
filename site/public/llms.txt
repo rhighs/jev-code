@@ -4,7 +4,7 @@
 
 ## Capabilities
 
-- Multi-provider decision backends: TypeSafe Jev (`typesafe`), OpenAI Decisions (`openai` / `gpt-6-luna`), Google Gemini (`gemini` / `gemini-decision-1`), Cloudflare Clef (`cloudflare` / `@cf/cloudflare/clef`), and OpenAI-compatible endpoints (`openai-compat`).
+- Multi-provider decision backends: TypeSafe Jev (`typesafe` / `jev-latest`), OpenAI Decisions (`openai` / `gpt-6-luna`), Google Gemini (`gemini` / `gemini-decision-1`), Cloudflare Clef (`cloudflare` / `@cf/cloudflare/clef`), and OpenAI-compatible endpoints (`openai-compat` / `gpt-6.2-sol`).
 - Nine checked AST toolchains: Python, TypeScript, JavaScript, Bash, Rust, Go, C, Lua, and Ruby validated before disk writes.
 - CLI, HTTP (`jev-code serve`), and MCP (`jev-code mcp` / `POST /mcp`) parity over shared Rust core handlers.
 - Agent-callable `jev-code synth --json` and side-effect-free `jev-code decide`.

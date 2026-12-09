@@ -2,22 +2,22 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="color-scheme" content="dark" />
     <meta name="text-scale" content="scale" />
     <meta name="referrer" content="strict-origin-when-cross-origin" />
     <title>jev-code: Typed decisions for code generation</title>
     <meta
       name="description"
-      content="MIT-licensed Rust coding agent, syntax-tree synthesizer, and multi-provider decision gateway. Your code defines the options; the model picks one branch at each step."
+      content="Rust coding agent, syntax-tree synthesizer, and decision gateway. Your code defines the options; the model picks one branch at each step."
     />
-    <meta name="theme-color" content="#0b0c12" />
+    <meta name="theme-color" content="#06070a" />
     <link rel="icon" type="image/png" href="./favicon.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap"
     />
   </head>
   <body>
@@ -31,1086 +31,636 @@
             <span>jev-code</span>
           </a>
           <nav class="nav-links" aria-label="Primary">
-            <a href="#demo">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <polyline points="4 17 10 11 4 5"></polyline>
-                <line x1="12" y1="19" x2="20" y2="19"></line>
-              </svg>
-              <span>In action</span>
-            </a>
-            <a href="#install">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M12 3v12"></path>
-                <path d="m7 10 5 5 5-5"></path>
-                <path d="M5 20h14"></path>
-              </svg>
-              <span>Install</span>
-            </a>
-            <a href="#providers">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
-                <polyline points="2 12 12 17 22 12"></polyline>
-                <polyline points="2 17 12 22 22 17"></polyline>
-              </svg>
-              <span>Providers</span>
-            </a>
-            <a href="#gateway">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="2" y="3" width="20" height="7" rx="1.5"></rect>
-                <rect x="2" y="14" width="20" height="7" rx="1.5"></rect>
-                <line x1="6" y1="6.5" x2="6.01" y2="6.5"></line>
-                <line x1="6" y1="17.5" x2="6.01" y2="17.5"></line>
-              </svg>
-              <span>Gateway</span>
-            </a>
-            <a href="https://github.com/rhighs/jev-code/blob/main/docs/guide.md">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
-                <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"></path>
-              </svg>
-              <span>Guide</span>
-            </a>
+            <a href="#demo">In action</a>
+            <a href="#install">Install</a>
+            <a href="#providers">Providers</a>
+            <a href="#gateway">Gateway</a>
+            <a href="#languages">Languages</a>
+            <a href="https://github.com/rhighs/jev-code/blob/main/docs/guide.md">Guide</a>
           </nav>
         </div>
         <div class="nav-right">
-          <a class="nav-icon-link" href="https://github.com/rhighs/jev-code" aria-label="GitHub repository">
+          <a class="icon-btn" href="https://github.com/rhighs/jev-code" aria-label="GitHub repository">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <path d="M12 2C6.48 2 2 6.58 2 12.26c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.49 0-.24-.01-.88-.01-1.72-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.9 1.57 2.35 1.12 2.92.85.09-.66.35-1.12.63-1.38-2.22-.26-4.56-1.14-4.56-5.07 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.72 0 0 .84-.28 2.75 1.05A9.38 9.38 0 0 1 12 6.84c.85 0 1.71.12 2.51.35 1.91-1.33 2.75-1.05 2.75-1.05.55 1.42.2 2.46.1 2.72.64.72 1.03 1.63 1.03 2.75 0 3.94-2.34 4.81-4.57 5.06.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.26 10.26 0 0 0 22 12.26C22 6.58 17.52 2 12 2Z"></path>
             </svg>
           </a>
-          <a class="nav-cta" href="#install">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 3v12"></path>
-              <path d="m7 10 5 5 5-5"></path>
-              <path d="M5 20h14"></path>
-            </svg>
-            <span>Install</span>
+          <a class="btn btn-primary nav-install" href="#install">
+            <span class="btn-label">Install</span>
           </a>
+          <button
+            type="button"
+            class="icon-btn menu-btn"
+            popovertarget="mobile-nav"
+            aria-label="Menu"
+            aria-controls="mobile-nav"
+            aria-expanded="false"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="4" y1="7" x2="20" y2="7"></line>
+              <line x1="4" y1="12" x2="20" y2="12"></line>
+              <line x1="4" y1="17" x2="20" y2="17"></line>
+            </svg>
+          </button>
         </div>
       </div>
     </header>
 
-    <main id="main-content">
-      <section class="hero" aria-labelledby="hero-heading">
-        <svg class="pixel-flank left" viewBox="0 0 152 600" fill="none" aria-hidden="true">
-          <rect x="0" y="19" width="12" height="12" rx="1" fill="#b44cff" opacity="0.24"></rect>
-          <rect x="18" y="38" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.16"></rect>
-          <rect x="0" y="57" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.34"></rect>
-          <rect x="36" y="57" width="12" height="12" rx="1" fill="#b44cff" opacity="0.12"></rect>
-          <rect x="18" y="95" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.22"></rect>
-          <rect x="0" y="114" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.14"></rect>
-          <rect x="54" y="114" width="12" height="12" rx="1" fill="#b44cff" opacity="0.1"></rect>
-          <rect x="0" y="152" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.28"></rect>
-          <rect x="36" y="171" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.18"></rect>
-          <rect x="18" y="209" width="12" height="12" rx="1" fill="#b44cff" opacity="0.14"></rect>
-          <rect x="0" y="247" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.24"></rect>
-          <rect x="72" y="266" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.09"></rect>
-          <rect x="18" y="304" width="12" height="12" rx="1" fill="#b44cff" opacity="0.2"></rect>
-          <rect x="0" y="342" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.32"></rect>
-          <rect x="36" y="361" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.18"></rect>
-          <rect x="0" y="399" width="12" height="12" rx="1" fill="#b44cff" opacity="0.18"></rect>
-          <rect x="18" y="418" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.3"></rect>
-          <rect x="54" y="418" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.14"></rect>
-          <rect x="0" y="456" width="12" height="12" rx="1" fill="#b44cff" opacity="0.36"></rect>
-          <rect x="36" y="456" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.24"></rect>
-          <rect x="72" y="475" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.16"></rect>
-          <rect x="18" y="494" width="12" height="12" rx="1" fill="#b44cff" opacity="0.42"></rect>
-          <rect x="54" y="494" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.22"></rect>
-          <rect x="90" y="513" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.14"></rect>
-          <rect x="0" y="513" width="12" height="12" rx="1" fill="#b44cff" opacity="0.28"></rect>
-          <rect x="36" y="532" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.36"></rect>
-          <rect x="72" y="532" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.22"></rect>
-          <rect x="108" y="532" width="12" height="12" rx="1" fill="#b44cff" opacity="0.12"></rect>
-          <rect x="18" y="551" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.3"></rect>
-          <rect x="54" y="551" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.28"></rect>
-          <rect x="90" y="551" width="12" height="12" rx="1" fill="#b44cff" opacity="0.18"></rect>
-          <rect x="126" y="551" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.12"></rect>
-        </svg>
+    <nav id="mobile-nav" class="mobile-nav" popover aria-label="Mobile">
+      <div class="mobile-nav-head">
+        <span class="mobile-nav-title">jev-code</span>
+        <button
+          type="button"
+          class="icon-btn mobile-nav-close"
+          popovertarget="mobile-nav"
+          popovertargetaction="hide"
+          aria-label="Close menu"
+        >
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+      <ul class="mobile-nav-list" role="list">
+        <li><a href="#demo">In action</a></li>
+        <li><a href="#install">Install</a></li>
+        <li><a href="#providers">Providers</a></li>
+        <li><a href="#gateway">Gateway</a></li>
+        <li><a href="#languages">Languages</a></li>
+        <li><a href="https://github.com/rhighs/jev-code/blob/main/docs/guide.md">Guide</a></li>
+        <li><a href="https://github.com/rhighs/jev-code">GitHub</a></li>
+      </ul>
+    </nav>
 
-        <svg class="pixel-flank right" viewBox="0 0 152 600" fill="none" aria-hidden="true">
-          <rect x="126" y="19" width="12" height="12" rx="1" fill="#b44cff" opacity="0.24"></rect>
-          <rect x="108" y="38" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.16"></rect>
-          <rect x="126" y="76" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.32"></rect>
-          <rect x="90" y="76" width="12" height="12" rx="1" fill="#b44cff" opacity="0.12"></rect>
-          <rect x="108" y="114" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.22"></rect>
-          <rect x="126" y="133" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.15"></rect>
-          <rect x="72" y="152" width="12" height="12" rx="1" fill="#b44cff" opacity="0.1"></rect>
-          <rect x="126" y="190" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.26"></rect>
-          <rect x="90" y="209" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.16"></rect>
-          <rect x="108" y="247" width="12" height="12" rx="1" fill="#b44cff" opacity="0.14"></rect>
-          <rect x="126" y="285" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.22"></rect>
-          <rect x="54" y="304" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.09"></rect>
-          <rect x="108" y="342" width="12" height="12" rx="1" fill="#b44cff" opacity="0.2"></rect>
-          <rect x="126" y="361" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.3"></rect>
-          <rect x="90" y="380" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.18"></rect>
-          <rect x="126" y="418" width="12" height="12" rx="1" fill="#b44cff" opacity="0.2"></rect>
-          <rect x="108" y="437" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.32"></rect>
-          <rect x="72" y="437" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.15"></rect>
-          <rect x="126" y="475" width="12" height="12" rx="1" fill="#b44cff" opacity="0.36"></rect>
-          <rect x="90" y="475" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.24"></rect>
-          <rect x="54" y="494" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.15"></rect>
-          <rect x="108" y="513" width="12" height="12" rx="1" fill="#b44cff" opacity="0.42"></rect>
-          <rect x="72" y="513" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.22"></rect>
-          <rect x="36" y="513" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.13"></rect>
-          <rect x="126" y="532" width="12" height="12" rx="1" fill="#b44cff" opacity="0.28"></rect>
-          <rect x="90" y="532" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.36"></rect>
-          <rect x="54" y="532" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.22"></rect>
-          <rect x="18" y="532" width="12" height="12" rx="1" fill="#b44cff" opacity="0.12"></rect>
-          <rect x="108" y="551" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.3"></rect>
-          <rect x="72" y="551" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.28"></rect>
-          <rect x="36" y="551" width="12" height="12" rx="1" fill="#b44cff" opacity="0.18"></rect>
-          <rect x="0" y="551" width="12" height="12" rx="1" fill="#e23fb0" opacity="0.12"></rect>
-        </svg>
-
-        <img class="hero-arc" src="./horizon-magenta.png" alt="" width="1440" height="410" fetchpriority="high" />
+    <main id="main-content" tabindex="-1">
+      <section class="hero">
+        <img
+          class="hero-arc"
+          src="./horizon-magenta.png"
+          alt=""
+          width="1344"
+          height="756"
+          fetchpriority="high"
+        />
 
         <div class="wrap hero-inner">
-          <a class="release-pill" href="https://github.com/rhighs/jev-code/releases">
-            <span class="release-tag">v0.6.0</span>
-            <span>Multi-provider decisions, agent synth CLI, Docker MCP gateway</span>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M5 12h14"></path>
-              <path d="m13 6 6 6-6 6"></path>
-            </svg>
-          </a>
-
-          <h1 class="hero-title" id="hero-heading">jev-code</h1>
-          <p class="hero-sub">Typed decisions for code generation.</p>
-          <p class="hero-deck">
-            A Rust coding agent, syntax-tree synthesizer, and decision gateway.<br />
-            Your code defines the options; the model picks one branch at each step.
-          </p>
+          <h1 class="hero-title">jev-code</h1>
+          <p class="hero-lead">Rust coding agent, syntax-tree synthesizer, and decision gateway.</p>
 
           <div class="hero-actions">
-            <a class="btn-primary" href="#install">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M12 3v12"></path>
-                <path d="m7 10 5 5 5-5"></path>
-                <path d="M5 20h14"></path>
-              </svg>
-              <span>Install jev-code</span>
+            <a class="btn btn-primary" href="#install">
+              <span class="btn-label">Install</span>
             </a>
-            <a class="btn-secondary" href="#demo">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <polyline points="4 17 10 11 4 5"></polyline>
-                <line x1="12" y1="19" x2="20" y2="19"></line>
-              </svg>
-              <span>See it in action</span>
+            <a class="btn btn-secondary" href="#demo">
+              <span class="btn-label">In action</span>
             </a>
           </div>
 
-          <div class="hero-langs" aria-label="Checked AST toolchains">
-            <span class="hero-langs-label">Checked AST toolchains</span>
-            <ul class="hero-lang-icons" role="list">
-              <li><img src="./logos/python.svg" alt="Python" title="Python" width="20" height="20" /></li>
-              <li><img src="./logos/typescript.svg" alt="TypeScript" title="TypeScript" width="20" height="20" /></li>
-              <li><img src="./logos/javascript.svg" alt="JavaScript" title="JavaScript" width="20" height="20" /></li>
-              <li><img src="./logos/gnubash.svg" alt="Bash" title="Bash" width="20" height="20" /></li>
-              <li><img src="./logos/rust.svg" alt="Rust" title="Rust" width="20" height="20" /></li>
-              <li><img src="./logos/go.svg" alt="Go" title="Go" width="20" height="20" /></li>
-              <li><img src="./logos/c.svg" alt="C" title="C" width="20" height="20" /></li>
-              <li><img src="./logos/lua.svg" alt="Lua" title="Lua" width="20" height="20" /></li>
-              <li><img src="./logos/ruby.svg" alt="Ruby" title="Ruby" width="20" height="20" /></li>
-            </ul>
-          </div>
+          <ul class="hero-langs" role="list" aria-label="Supported languages">
+            <li><img src="./logos/python.svg" alt="Python" width="20" height="20" /></li>
+            <li><img src="./logos/typescript.svg" alt="TypeScript" width="20" height="20" /></li>
+            <li><img src="./logos/javascript.svg" alt="JavaScript" width="20" height="20" /></li>
+            <li><img src="./logos/gnubash.svg" alt="Bash" width="20" height="20" /></li>
+            <li><img src="./logos/rust.svg" alt="Rust" width="20" height="20" /></li>
+            <li><img src="./logos/go.svg" alt="Go" width="20" height="20" /></li>
+            <li><img src="./logos/c.svg" alt="C" width="20" height="20" /></li>
+            <li><img src="./logos/lua.svg" alt="Lua" width="20" height="20" /></li>
+            <li><img src="./logos/ruby.svg" alt="Ruby" width="20" height="20" /></li>
+          </ul>
         </div>
       </section>
 
-      <section class="section" aria-labelledby="arch-heading">
+      <section class="section" data-reveal>
         <div class="wrap arch-grid">
-          <div>
-            <div class="kicker">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="6" cy="6" r="2.5"></circle>
-                <circle cx="18" cy="6" r="2.5"></circle>
-                <circle cx="6" cy="18" r="2.5"></circle>
-                <path d="M6 8.5v7"></path>
-                <path d="M18 8.5c0 4-3 5-6 5H6"></path>
-              </svg>
-              <span>Syntax-tree architecture</span>
-            </div>
-            <h2 class="sec-title" id="arch-heading">Rust owns the grammar. The model chooses the branch.</h2>
-            <div class="mono-prose">
-              <p>
-                Free-form text generation drifts on syntax, mixes formatting with logic, and hides control flow inside
-                unconstrained tokens. <strong>jev-code</strong> flips the loop: Rust defines the AST grammar, workspace
-                policy, shell approvals, and compiler checks, while the decision model selects one valid branch at each
-                step.
-              </p>
-              <p>
-                Run it interactively in your terminal, pipe diffs into <strong>jev-code decide</strong> for scriptable
-                exit codes, call <strong>jev-code synth --json</strong> from another coding agent, or deploy one
-                container serving HTTP and Streamable MCP from the same core handlers.
-              </p>
-            </div>
-            <div class="facts-grid">
-              <div class="fact-card">
-                <div class="fact-top">
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <polyline points="16 18 22 12 16 6"></polyline>
-                    <polyline points="8 6 2 12 8 18"></polyline>
-                  </svg>
-                  <span>9 verified languages</span>
-                </div>
-                <div class="fact-val">Python, TS, JS, Bash, Rust, Go, C, Lua, Ruby</div>
-              </div>
-              <div class="fact-card">
-                <div class="fact-top">
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
-                    <polyline points="2 12 12 17 22 12"></polyline>
-                    <polyline points="2 17 12 22 22 17"></polyline>
-                  </svg>
-                  <span>5 decision backends</span>
-                </div>
-                <div class="fact-val">TypeSafe, OpenAI, Gemini, Cloudflare, Compat</div>
-              </div>
-              <div class="fact-card">
-                <div class="fact-top">
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M12 22v-5"></path>
-                    <path d="M9 8V2"></path>
-                    <path d="M15 8V2"></path>
-                    <path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"></path>
-                  </svg>
-                  <span>CLI · HTTP · MCP parity</span>
-                </div>
-                <div class="fact-val">Shared Rust handlers across every surface</div>
-              </div>
-              <div class="fact-card">
-                <div class="fact-top">
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"></path>
-                    <path d="m9 12 2 2 4-4"></path>
-                  </svg>
-                  <span>Single Rust binary · MIT</span>
-                </div>
-                <div class="fact-val">Edition 2024, Rust 1.93, zero unsafe code</div>
-              </div>
-            </div>
+          <div class="arch-body">
+            <h2 class="sec-title">Your code defines the options. The model picks a branch.</h2>
+            <p class="arch-copy">
+              Rust owns the syntax grammar, workspace policy, approvals, and compiler checks while the decision model
+              selects one valid branch at each step. Use the same core in the terminal, shell pipelines, JSON
+              synthesis, or a self-hosted HTTP and MCP gateway.
+            </p>
           </div>
 
-          <figure class="branch-visual">
-            <div class="branch-stage">
-              <img src="./branch-dark.png" alt="Isometric decision tree graph with a highlighted magenta AST path" width="530" height="530" />
-            </div>
-            <figcaption class="branch-caption">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="6" cy="6" r="2.5"></circle>
-                <circle cx="18" cy="6" r="2.5"></circle>
-                <circle cx="6" cy="18" r="2.5"></circle>
-                <path d="M6 8.5v7"></path>
-                <path d="M18 8.5c0 4-3 5-6 5H6"></path>
-              </svg>
-              <span>Selected AST branch path · validated before atomic write</span>
-            </figcaption>
-          </figure>
-        </div>
-      </section>
-
-      <section id="demo" class="section" aria-labelledby="demo-heading">
-        <div class="wrap">
-          <div class="sec-head">
-            <div>
-              <div class="kicker">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <polyline points="4 17 10 11 4 5"></polyline>
-                  <line x1="12" y1="19" x2="20" y2="19"></line>
-                </svg>
-                <span>Interactive surfaces</span>
-              </div>
-              <h2 class="sec-title" id="demo-heading">See it in action</h2>
-              <p class="sec-sub">
-                Fullscreen or <code>--inline</code> TUI, verified agent synthesis, shell exit codes, and Docker MCP
-                gateway.
-              </p>
-            </div>
-          </div>
-
-          <div class="tui-frame">
-            <div class="tui-bar">
-              <div class="tui-bar-left">
-                <span class="tui-tag">
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <polyline points="4 17 10 11 4 5"></polyline>
-                    <line x1="12" y1="19" x2="20" y2="19"></line>
-                  </svg>
-                  <span>jev-code</span>
-                </span>
-                <div class="tab-list" role="tablist" aria-label="jev-code usage modes">
-                  <button
-                    class="tab-btn"
-                    id="tab-btn-tui"
-                    type="button"
-                    role="tab"
-                    aria-selected="true"
-                    aria-controls="panel-tui"
-                    data-tab="tui"
-                  >
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <polyline points="4 17 10 11 4 5"></polyline>
-                      <line x1="12" y1="19" x2="20" y2="19"></line>
-                    </svg>
-                    <span>Interactive TUI</span>
-                  </button>
-                  <button
-                    class="tab-btn"
-                    id="tab-btn-synth"
-                    type="button"
-                    role="tab"
-                    aria-selected="false"
-                    aria-controls="panel-synth"
-                    tabindex="-1"
-                    data-tab="synth"
-                  >
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <polyline points="16 18 22 12 16 6"></polyline>
-                      <polyline points="8 6 2 12 8 18"></polyline>
-                    </svg>
-                    <span>Agent synth</span>
-                  </button>
-                  <button
-                    class="tab-btn"
-                    id="tab-btn-decide"
-                    type="button"
-                    role="tab"
-                    aria-selected="false"
-                    aria-controls="panel-decide"
-                    tabindex="-1"
-                    data-tab="decide"
-                  >
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <circle cx="6" cy="6" r="2.5"></circle>
-                      <circle cx="18" cy="6" r="2.5"></circle>
-                      <circle cx="6" cy="18" r="2.5"></circle>
-                      <path d="M6 8.5v7"></path>
-                      <path d="M18 8.5c0 4-3 5-6 5H6"></path>
-                    </svg>
-                    <span>Shell decide</span>
-                  </button>
-                  <button
-                    class="tab-btn"
-                    id="tab-btn-gateway"
-                    type="button"
-                    role="tab"
-                    aria-selected="false"
-                    aria-controls="panel-gateway"
-                    tabindex="-1"
-                    data-tab="gateway"
-                  >
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"></path>
-                      <path d="m3.3 7 8.7 5 8.7-5"></path>
-                      <path d="M12 22V12"></path>
-                    </svg>
-                    <span>Docker &amp; MCP</span>
-                  </button>
-                </div>
-              </div>
-              <button class="tui-replay" id="session-control" type="button" aria-controls="panel-tui">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
-                  <path d="M3 3v5h5"></path>
-                </svg>
-                <span class="replay-label">Replay</span>
-              </button>
-            </div>
-
-            <div
-              class="tui-body"
-              id="panel-tui"
-              role="tabpanel"
-              aria-labelledby="tab-btn-tui"
-              tabindex="0"
-              data-panel="tui"
-            >
-              <div class="tui-banner">
-                <div>
-                  <span class="tui-brand">jev-code</span>
-                  <span class="tui-ver">0.6.0</span>
-                </div>
-                <div class="tui-meta">jev-latest  ~/hello-jev  main  ask</div>
-              </div>
-
-              <div class="tui-step tui-line c-prompt" data-kind="prompt">› write hello.py that prints Hello, world! and then run it with python3</div>
-              <div class="tui-gap" aria-hidden="true"></div>
-
-              <div class="tui-step tui-line c-dim" data-kind="meta">── turn 1  0 files</div>
-              <div class="tui-step tui-line" data-kind="tool"><span class="c-ok">● </span><strong>write_file</strong><span class="c-muted"> hello.py  9 req</span></div>
-              <div class="tui-step tui-line" data-kind="output"><span class="c-dim">  ⎿  1  </span><span>print(</span><span class="c-ok">'Hello, world!'</span><span>)</span></div>
-              <div class="tui-gap" aria-hidden="true"></div>
-
-              <div class="tui-step tui-line c-dim" data-kind="meta">── turn 2  1 file</div>
-              <div class="tui-step tui-box" data-kind="permission">
-                <div class="tui-box-title">● Allow bash 'python3' 'hello.py'?</div>
-                <div class="tui-line c-sel">› 1. Allow once</div>
-                <div class="tui-line c-muted">  2. Always allow bash</div>
-                <div class="tui-line c-muted">  3. Deny</div>
-              </div>
-              <div class="tui-step tui-line" data-kind="tool"><span class="c-ok">● </span><strong>bash </strong><span class="c-cmd">$ </span><span>'python3' 'hello.py'</span><span class="c-muted">  3 req</span></div>
-              <div class="tui-step tui-line" data-kind="output"><span class="c-dim">  ⎿ </span><span>Hello, world!</span></div>
-              <div class="tui-gap" aria-hidden="true"></div>
-
-              <div class="tui-step tui-line" data-kind="done"><span class="c-ok">● </span><strong>completed</strong><span class="c-dim">  4.2s  3/50 turns  16/512 requests</span></div>
-
-              <div class="tui-foot">
-                <span>jev-latest  ask  ~/hello-jev main</span>
-                <span>turn 3/50  16/512 req  1 file</span>
-              </div>
-            </div>
-
-            <div
-              class="tui-body"
-              id="panel-synth"
-              role="tabpanel"
-              aria-labelledby="tab-btn-synth"
-              tabindex="0"
-              data-panel="synth"
-              hidden
-            >
-              <div class="tui-line c-prompt">$ jev-code synth --file parse.ts --json "export function parsePort(raw: string): number"</div>
-              <div class="tui-gap" aria-hidden="true"></div>
-              <div class="tui-line c-dim">{</div>
-              <div class="tui-line">  <span class="c-cmd">"ok"</span>: <span class="c-ok">true</span>,</div>
-              <div class="tui-line">  <span class="c-cmd">"language"</span>: <span class="c-ok">"typescript"</span>,</div>
-              <div class="tui-line">  <span class="c-cmd">"validator"</span>: <span class="c-ok">"oxc_parser"</span>,</div>
-              <div class="tui-line">  <span class="c-cmd">"path"</span>: <span class="c-ok">"parse.ts"</span>,</div>
-              <div class="tui-line">  <span class="c-cmd">"written"</span>: <span class="c-accent">false</span>,</div>
-              <div class="tui-line">  <span class="c-cmd">"code"</span>: <span class="c-ok">"export function parsePort(raw: string): number {\n  const n = Number.parseInt(raw, 10);\n  if (!Number.isInteger(n) || n &lt; 1 || n &gt; 65535) throw new RangeError('invalid port');\n  return n;\n}\n"</span>,</div>
-              <div class="tui-line">  <span class="c-cmd">"requests"</span>: 11,</div>
-              <div class="tui-line">  <span class="c-cmd">"decisions"</span>: 19,</div>
-              <div class="tui-line">  <span class="c-cmd">"elapsedMs"</span>: 840</div>
-              <div class="tui-line c-dim">}</div>
-              <div class="tui-foot">
-                <span>Default mode writes nothing to disk</span>
-                <span>Pass --write to commit after oxc_parser validates</span>
-              </div>
-            </div>
-
-            <div
-              class="tui-body"
-              id="panel-decide"
-              role="tabpanel"
-              aria-labelledby="tab-btn-decide"
-              tabindex="0"
-              data-panel="decide"
-              hidden
-            >
-              <div class="tui-line c-prompt">$ git diff --cached | jev-code decide "Safe to commit?" --choices yes,no</div>
-              <div class="tui-line c-ok">yes 0.94</div>
-              <div class="tui-line c-dim">exit 0  (zero-based index of chosen label)</div>
-              <div class="tui-gap" aria-hidden="true"></div>
-              <div class="tui-line c-prompt">$ cat error.log | jev-code decide --true "this log shows a crash" --threshold 0.7</div>
-              <div class="tui-line c-ok">0.88</div>
-              <div class="tui-line c-dim">exit 0  (at or above threshold; 1 below)</div>
-              <div class="tui-gap" aria-hidden="true"></div>
-              <div class="tui-line c-prompt">$ jev-code decide --score "explains root cause" &lt; note.md</div>
-              <div class="tui-line c-ok">0.83 strong</div>
-              <div class="tui-line c-dim">exit 0  (4-level rubric on stdin; errors exit 125)</div>
-              <div class="tui-foot">
-                <span>No tools, no file writes, no TUI</span>
-                <span>Supports --lines, --spec, --json, --truncate</span>
-              </div>
-            </div>
-
-            <div
-              class="tui-body"
-              id="panel-gateway"
-              role="tabpanel"
-              aria-labelledby="tab-btn-gateway"
-              tabindex="0"
-              data-panel="gateway"
-              hidden
-            >
-              <div class="tui-line c-prompt">$ docker run -p 8787:8787 -e TYPESAFE_API_KEY -e JEV_GATEWAY_TOKEN=dev ghcr.io/rhighs/jev-code:0.6.0</div>
-              <div class="tui-line c-dim">listening on 0.0.0.0:8787  providers=5  validators=9</div>
-              <div class="tui-gap" aria-hidden="true"></div>
-              <div class="tui-line c-prompt">$ curl -sS http://127.0.0.1:8787/v1/decide -H "Authorization: Bearer dev" -d '{"input":"panic: index out of bounds","question":"Severity?","choices":["low","high"]}'</div>
-              <div class="tui-line c-ok">{"ok":true,"choice":"high","index":1,"confidence":0.97}</div>
-              <div class="tui-gap" aria-hidden="true"></div>
-              <div class="tui-line c-prompt">$ curl -sS http://127.0.0.1:8787/mcp -H "Authorization: Bearer dev" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'</div>
-              <div class="tui-line c-cmd">{"result":{"tools":["jev_decide","jev_synth","jev_ast_list","jev_providers_list","jev_run"]}}</div>
-              <div class="tui-foot">
-                <span>GET /healthz  GET /readyz  POST /v1/synth  POST /v1/decide  POST /mcp</span>
-                <span>jev-code probe healthcheck</span>
-              </div>
-            </div>
+          <div class="branch-visual">
+            <img
+              src="./branch-dark.png"
+              alt="Isometric decision tree with a highlighted magenta branch path"
+              width="1024"
+              height="1024"
+              loading="lazy"
+            />
           </div>
         </div>
       </section>
 
-      <section id="install" class="section" aria-labelledby="install-heading">
+      <div class="shader-band" aria-hidden="true">
+        <canvas class="shader-canvas" data-shader="wave"></canvas>
+      </div>
+
+      <section id="demo" class="section" data-reveal>
         <div class="wrap">
           <div class="sec-head">
-            <div>
-              <div class="kicker">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M12 3v12"></path>
-                  <path d="m7 10 5 5 5-5"></path>
-                  <path d="M5 20h14"></path>
-                </svg>
-                <span>Distribution</span>
+            <h2 class="sec-title">In action</h2>
+          </div>
+
+          <div class="demo-stack">
+            <figure class="demo-item">
+              <figcaption class="demo-caption">
+                <h3 class="demo-title">Interactive session</h3>
+                <code class="demo-cmd">jev-code</code>
+              </figcaption>
+              <div class="demo-media">
+                <img
+                  class="demo-gif-session"
+                  src="./session.gif"
+                  alt="Recorded jev-code interactive terminal session synthesizing hello.py, requesting bash approval, and running it with python3"
+                  width="1080"
+                  height="720"
+                  loading="lazy"
+                />
               </div>
-              <h2 class="sec-title" id="install-heading">Install &amp; deploy jev-code</h2>
-              <p class="sec-sub">
-                Prebuilt static binaries, multi-arch OCI container, agent skill, or direct Cargo source build.
-              </p>
-            </div>
-            <a class="sec-link" href="https://github.com/rhighs/jev-code/blob/main/docs/guide.md">
-              <span>Full CLI guide</span>
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M5 12h14"></path>
-                <path d="m13 6 6 6-6 6"></path>
-              </svg>
-            </a>
+            </figure>
+
+            <figure class="demo-item">
+              <figcaption class="demo-caption">
+                <h3 class="demo-title">Shell decisions</h3>
+                <code class="demo-cmd">jev-code decide</code>
+              </figcaption>
+              <div class="demo-media">
+                <img
+                  class="demo-gif-decide"
+                  src="./decide.gif"
+                  alt="Recorded jev-code decide shell session classifying errors, filtering lines against thresholds, and scoring text from stdin"
+                  width="1060"
+                  height="380"
+                  loading="lazy"
+                />
+              </div>
+            </figure>
+          </div>
+        </div>
+      </section>
+
+      <div class="shader-band" aria-hidden="true">
+        <canvas class="shader-canvas" data-shader="ridge"></canvas>
+      </div>
+
+      <section id="install" class="section" data-reveal>
+        <div class="wrap">
+          <div class="sec-head">
+            <h2 class="sec-title">Install</h2>
+            <a class="text-link" href="https://github.com/rhighs/jev-code/blob/main/docs/guide.md">CLI guide</a>
           </div>
 
           <span class="sr-only" id="copy-status" role="status" aria-live="polite"></span>
 
-          <div class="install-grid">
-            <article class="install-card">
-              <div>
-                <div class="card-head">
-                  <h3 class="card-title">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <polyline points="4 17 10 11 4 5"></polyline>
-                      <line x1="12" y1="19" x2="20" y2="19"></line>
-                    </svg>
-                    <span>macOS &amp; Linux CLI</span>
-                  </h3>
-                  <span class="card-ver">0.6.0</span>
-                </div>
-                <p class="card-desc">
-                  Prebuilt arm64 and x64 binaries with SHA-256 release verification.
-                </p>
-                <div class="cmd-box">
-                  <code id="cmd-cli">curl -fsSL https://raw.githubusercontent.com/rhighs/jev-code/main/install.sh | bash</code>
-                </div>
+          <ul class="install-list" role="list">
+            <li class="install-row">
+              <div class="install-meta">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="4 17 10 11 4 5"></polyline>
+                  <line x1="12" y1="19" x2="20" y2="19"></line>
+                </svg>
+                <h3 class="install-name">CLI</h3>
               </div>
-              <div class="card-actions">
-                <button class="card-btn" type="button" data-copy="cmd-cli">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <rect x="9" y="9" width="13" height="13" rx="2"></rect>
-                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-                  </svg>
-                  <span class="copy-label">Copy command</span>
-                </button>
-                <div class="card-links">
-                  <a href="https://github.com/rhighs/jev-code/releases/latest">SHA256SUMS</a>
-                  <span aria-hidden="true">·</span>
-                  <a href="https://github.com/rhighs/jev-code/releases/latest">latest.json</a>
-                </div>
+              <div class="install-cmd">
+                <code id="cmd-cli">curl -fsSL https://raw.githubusercontent.com/rhighs/jev-code/main/install.sh | bash</code>
               </div>
-            </article>
+              <button class="copy-btn" type="button" data-copy="cmd-cli">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                </svg>
+                <span class="btn-label copy-label">Copy</span>
+                <span class="sr-only"> CLI install command</span>
+              </button>
+            </li>
 
-            <article class="install-card">
-              <div>
-                <div class="card-head">
-                  <h3 class="card-title">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"></path>
-                      <path d="m3.3 7 8.7 5 8.7-5"></path>
-                      <path d="M12 22V12"></path>
-                    </svg>
-                    <span>Docker Gateway</span>
-                  </h3>
-                  <span class="card-ver">0.6.0</span>
-                </div>
-                <p class="card-desc">
-                  Non-root multi-arch image serving HTTP /v1/* and Streamable MCP.
-                </p>
-                <div class="cmd-box">
-                  <code id="cmd-docker">docker run -p 8787:8787 -e TYPESAFE_API_KEY ghcr.io/rhighs/jev-code:0.6.0</code>
-                </div>
+            <li class="install-row">
+              <div class="install-meta">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"></path>
+                  <path d="m3.3 7 8.7 5 8.7-5"></path>
+                  <path d="M12 22V12"></path>
+                </svg>
+                <h3 class="install-name">Docker</h3>
               </div>
-              <div class="card-actions">
-                <button class="card-btn" type="button" data-copy="cmd-docker">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <rect x="9" y="9" width="13" height="13" rx="2"></rect>
-                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-                  </svg>
-                  <span class="copy-label">Copy command</span>
-                </button>
-                <div class="card-links">
-                  <a href="#gateway">HTTP API</a>
-                  <span aria-hidden="true">·</span>
-                  <a href="#gateway">Streamable MCP</a>
-                </div>
+              <div class="install-cmd">
+                <code id="cmd-docker">docker run -p 8787:8787 -e TYPESAFE_API_KEY ghcr.io/rhighs/jev-code:0.6.1</code>
               </div>
-            </article>
+              <button class="copy-btn" type="button" data-copy="cmd-docker">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                </svg>
+                <span class="btn-label copy-label">Copy</span>
+                <span class="sr-only"> Docker command</span>
+              </button>
+            </li>
 
-            <article class="install-card">
-              <div>
-                <div class="card-head">
-                  <h3 class="card-title">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <path d="M12 22v-5"></path>
-                      <path d="M9 8V2"></path>
-                      <path d="M15 8V2"></path>
-                      <path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"></path>
-                    </svg>
-                    <span>Agent Skill &amp; MCP</span>
-                  </h3>
-                  <span class="card-ver">0.6.0</span>
-                </div>
-                <p class="card-desc">
-                  Attach jev-code as a verified AST synthesizer to any coding agent.
-                </p>
-                <div class="cmd-box">
-                  <code id="cmd-skill">npx skills add rhighs/jev-code</code>
-                </div>
+            <li class="install-row">
+              <div class="install-meta">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 22v-5"></path>
+                  <path d="M9 8V2"></path>
+                  <path d="M15 8V2"></path>
+                  <path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"></path>
+                </svg>
+                <h3 class="install-name">MCP</h3>
               </div>
-              <div class="card-actions">
-                <button class="card-btn" type="button" data-copy="cmd-skill">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <rect x="9" y="9" width="13" height="13" rx="2"></rect>
-                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-                  </svg>
-                  <span class="copy-label">Copy command</span>
-                </button>
-                <div class="card-links">
-                  <a href="#gateway">jev-code mcp</a>
-                  <span aria-hidden="true">·</span>
-                  <a href="https://github.com/rhighs/jev-code/blob/main/skills/jev-code/SKILL.md">SKILL.md</a>
-                </div>
+              <div class="install-cmd">
+                <code id="cmd-mcp">jev-code mcp</code>
               </div>
-            </article>
+              <button class="copy-btn" type="button" data-copy="cmd-mcp">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                </svg>
+                <span class="btn-label copy-label">Copy</span>
+                <span class="sr-only"> MCP server command</span>
+              </button>
+            </li>
 
-            <article class="install-card">
-              <div>
-                <div class="card-head">
-                  <h3 class="card-title">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <polyline points="16 18 22 12 16 6"></polyline>
-                      <polyline points="8 6 2 12 8 18"></polyline>
-                    </svg>
-                    <span>Build from Source</span>
-                  </h3>
-                  <span class="card-ver">0.6.0</span>
-                </div>
-                <p class="card-desc">
-                  Compile directly with Cargo. Zero unsafe code, MIT licensed.
-                </p>
-                <div class="cmd-box">
-                  <code id="cmd-source">cargo install --path crates/jev-code</code>
-                </div>
+            <li class="install-row">
+              <div class="install-meta">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="16 18 22 12 16 6"></polyline>
+                  <polyline points="8 6 2 12 8 18"></polyline>
+                </svg>
+                <h3 class="install-name">Source</h3>
               </div>
-              <div class="card-actions">
-                <button class="card-btn" type="button" data-copy="cmd-source">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <rect x="9" y="9" width="13" height="13" rx="2"></rect>
-                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-                  </svg>
-                  <span class="copy-label">Copy command</span>
-                </button>
-                <div class="card-links">
-                  <a href="https://github.com/rhighs/jev-code/blob/main/rust-toolchain.toml">Rust 1.93</a>
-                  <span aria-hidden="true">·</span>
-                  <a href="https://github.com/rhighs/jev-code/blob/main/LICENSE">MIT</a>
-                </div>
+              <div class="install-cmd">
+                <code id="cmd-source">cargo install --path crates/jev-code</code>
               </div>
-            </article>
-          </div>
+              <button class="copy-btn" type="button" data-copy="cmd-source">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="9" width="13" height="13" rx="2"></rect>
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                </svg>
+                <span class="btn-label copy-label">Copy</span>
+                <span class="sr-only"> Source build command</span>
+              </button>
+            </li>
+          </ul>
         </div>
       </section>
 
-      <section id="providers" class="section" aria-labelledby="providers-heading">
+      <section id="providers" class="section" data-reveal>
         <div class="wrap">
           <div class="sec-head">
-            <div>
-              <div class="kicker">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
-                  <polyline points="2 12 12 17 22 12"></polyline>
-                  <polyline points="2 17 12 22 22 17"></polyline>
-                </svg>
-                <span>Backends &amp; parity</span>
-              </div>
-              <h2 class="sec-title" id="providers-heading">Decision model providers</h2>
-              <p class="sec-sub">
-                Switch backends with <code>--provider</code> and <code>--model</code>, or store per-provider
-                credentials in <code>~/.config/jev-code/config.json</code> (mode 600).
-              </p>
-            </div>
+            <h2 class="sec-title" id="providers-heading">Providers</h2>
           </div>
 
-          <div class="table-wrap">
+          <div class="table-scroll" tabindex="0" role="region" aria-labelledby="providers-heading">
             <table class="prov-table">
+              <caption class="sr-only">Supported decision model providers</caption>
               <thead>
                 <tr>
                   <th scope="col">Provider</th>
-                  <th scope="col">--provider</th>
-                  <th scope="col">Default model</th>
-                  <th scope="col">Endpoint &amp; env var</th>
+                  <th scope="col">Flag</th>
+                  <th scope="col">Model</th>
+                  <th scope="col">Environment</th>
                 </tr>
               </thead>
               <tbody>
                 <tr>
-                  <td>
+                  <th scope="row">
                     <span class="prov-name">
-                      <span class="prov-mark">
-                        <img src="./logo-mark.png" alt="" width="18" height="18" />
-                      </span>
+                      <img src="./logo-mark.png" alt="" width="18" height="18" />
                       <span>TypeSafe Jev</span>
-                      <span class="badge-default">default</span>
+                      <span class="prov-default">(default)</span>
                     </span>
-                  </td>
-                  <td><span class="flag-chip">typesafe</span></td>
-                  <td class="model-code">jev-latest</td>
-                  <td>
-                    api.typesafe.ai/v1/systemone · <span class="env-code">TYPESAFE_API_KEY</span>
-                  </td>
+                  </th>
+                  <td><code>typesafe</code></td>
+                  <td><code>jev-latest</code></td>
+                  <td><code>TYPESAFE_API_KEY</code></td>
                 </tr>
                 <tr>
-                  <td>
+                  <th scope="row">
                     <span class="prov-name">
-                      <span class="prov-mark">
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
-                          <path d="M12 3.5a4.2 4.2 0 0 1 3.7 2.2l.4.7 1.4-.1a4.2 4.2 0 0 1 3.2 6.5l-.4.6.4.7a4.2 4.2 0 0 1-3.2 6.4h-1.1l-.4.7a4.2 4.2 0 0 1-7.4 0l-.4-.7H7.1a4.2 4.2 0 0 1-3.2-6.4l.4-.7-.4-.6a4.2 4.2 0 0 1 3.2-6.5l1.4.1.4-.7A4.2 4.2 0 0 1 12 3.5Z"></path>
-                          <polygon points="12 8.2 15.3 10.1 15.3 13.9 12 15.8 8.7 13.9 8.7 10.1"></polygon>
-                        </svg>
-                      </span>
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M12 3.5a4.2 4.2 0 0 1 3.7 2.2l.4.7 1.4-.1a4.2 4.2 0 0 1 3.2 6.5l-.4.6.4.7a4.2 4.2 0 0 1-3.2 6.4h-1.1l-.4.7a4.2 4.2 0 0 1-7.4 0l-.4-.7H7.1a4.2 4.2 0 0 1-3.2-6.4l.4-.7-.4-.6a4.2 4.2 0 0 1 3.2-6.5l1.4.1.4-.7A4.2 4.2 0 0 1 12 3.5Z"></path>
+                        <polygon points="12 8.2 15.3 10.1 15.3 13.9 12 15.8 8.7 13.9 8.7 10.1"></polygon>
+                      </svg>
                       <span>OpenAI Decisions</span>
                     </span>
-                  </td>
-                  <td><span class="flag-chip">openai</span></td>
-                  <td class="model-code">gpt-6-luna</td>
-                  <td>
-                    api.openai.com/v1/decisions · <span class="env-code">OPENAI_API_KEY</span>
-                  </td>
+                  </th>
+                  <td><code>openai</code></td>
+                  <td><code>gpt-6-luna</code></td>
+                  <td><code>OPENAI_API_KEY</code></td>
                 </tr>
                 <tr>
-                  <td>
+                  <th scope="row">
                     <span class="prov-name">
-                      <span class="prov-mark">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                          <path d="M12 2c.6 5.2 4.8 9.4 10 10-5.2.6-9.4 4.8-10 10-.6-5.2-4.8-9.4-10-10 5.2-.6 9.4-4.8 10-10Z"></path>
-                        </svg>
-                      </span>
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                        <path d="M12 2c.6 5.2 4.8 9.4 10 10-5.2.6-9.4 4.8-10 10-.6-5.2-4.8-9.4-10-10 5.2-.6 9.4-4.8 10-10Z"></path>
+                      </svg>
                       <span>Google Gemini</span>
                     </span>
-                  </td>
-                  <td><span class="flag-chip">gemini</span></td>
-                  <td class="model-code">gemini-decision-1</td>
-                  <td>
-                    generativelanguage.googleapis.com/v1beta/decisions · <span class="env-code">GEMINI_API_KEY</span>
-                  </td>
+                  </th>
+                  <td><code>gemini</code></td>
+                  <td><code>gemini-decision-1</code></td>
+                  <td><code>GEMINI_API_KEY</code></td>
                 </tr>
                 <tr>
-                  <td>
+                  <th scope="row">
                     <span class="prov-name">
-                      <span class="prov-mark">
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                          <path d="M17.5 19H7a4.5 4.5 0 0 1-.87-8.91A5.5 5.5 0 0 1 16.8 8.7 4 4 0 0 1 17.5 19Z"></path>
-                        </svg>
-                      </span>
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M17.5 19H7a4.5 4.5 0 0 1-.87-8.91A5.5 5.5 0 0 1 16.8 8.7 4 4 0 0 1 17.5 19Z"></path>
+                      </svg>
                       <span>Cloudflare Clef</span>
                     </span>
-                  </td>
-                  <td><span class="flag-chip">cloudflare</span></td>
-                  <td class="model-code">@cf/cloudflare/clef</td>
-                  <td>
-                    api.cloudflare.com/.../ai/run/... · <span class="env-code">CLOUDFLARE_API_TOKEN</span>,
-                    <span class="env-code">CLOUDFLARE_ACCOUNT_ID</span>
-                  </td>
+                  </th>
+                  <td><code>cloudflare</code></td>
+                  <td><code>@cf/cloudflare/clef</code></td>
+                  <td><code>CLOUDFLARE_API_TOKEN</code>, <code>CLOUDFLARE_ACCOUNT_ID</code></td>
                 </tr>
                 <tr>
-                  <td>
+                  <th scope="row">
                     <span class="prov-name">
-                      <span class="prov-mark">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                          <rect x="2" y="3" width="20" height="7" rx="1.5"></rect>
-                          <rect x="2" y="14" width="20" height="7" rx="1.5"></rect>
-                          <line x1="6" y1="6.5" x2="6.01" y2="6.5"></line>
-                          <line x1="6" y1="17.5" x2="6.01" y2="17.5"></line>
-                        </svg>
-                      </span>
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="2" y="3" width="20" height="7" rx="1.5"></rect>
+                        <rect x="2" y="14" width="20" height="7" rx="1.5"></rect>
+                        <line x1="6" y1="6.5" x2="6.01" y2="6.5"></line>
+                        <line x1="6" y1="17.5" x2="6.01" y2="17.5"></line>
+                      </svg>
                       <span>OpenAI-Compatible</span>
                     </span>
-                  </td>
-                  <td><span class="flag-chip">openai-compat</span></td>
-                  <td class="model-code">gpt-4o-mini</td>
-                  <td>
-                    <span class="env-code">OPENAI_COMPAT_BASE_URL</span> · <span class="env-code">OPENAI_COMPAT_API_KEY</span>
-                  </td>
+                  </th>
+                  <td><code>openai-compat</code></td>
+                  <td><code>gpt-6.2-sol</code></td>
+                  <td><code>OPENAI_COMPAT_BASE_URL</code>, <code>OPENAI_COMPAT_API_KEY</code></td>
                 </tr>
               </tbody>
             </table>
           </div>
+        </div>
+      </section>
 
-          <div class="gateway-grid" id="gateway">
-            <article class="gw-card">
-              <div class="gw-head">
-                <h3 class="gw-title">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <div class="shader-band" aria-hidden="true">
+        <canvas class="shader-canvas" data-shader="lattice"></canvas>
+      </div>
+
+      <section id="gateway" class="section" data-reveal>
+        <div class="wrap">
+          <div class="sec-head">
+            <h2 class="sec-title">Gateway and MCP</h2>
+          </div>
+
+          <div class="gateway-grid">
+            <div class="gateway-col">
+              <div class="gateway-head">
+                <h3 class="gateway-title">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <rect x="2" y="3" width="20" height="7" rx="1.5"></rect>
                     <rect x="2" y="14" width="20" height="7" rx="1.5"></rect>
                     <line x1="6" y1="6.5" x2="6.01" y2="6.5"></line>
                     <line x1="6" y1="17.5" x2="6.01" y2="17.5"></line>
                   </svg>
-                  <span>HTTP Gateway</span>
+                  <span>HTTP gateway</span>
                 </h3>
-                <code class="gw-cmd">jev-code serve</code>
+                <code class="gateway-cmd">jev-code serve</code>
               </div>
-              <p class="gw-desc">
-                Axum service with constant-time Bearer auth (<code>JEV_GATEWAY_TOKEN</code>), per-request provider
-                override, body caps, graceful shutdown, and <code>jev-code probe</code> container healthchecks.
-              </p>
-              <div class="route-pills">
-                <span class="route-pill">GET /healthz</span>
-                <span class="route-pill">GET /readyz</span>
-                <span class="route-pill">GET /v1/ast</span>
-                <span class="route-pill">GET /v1/providers</span>
-                <span class="route-pill">POST /v1/decide</span>
-                <span class="route-pill">POST /v1/synth</span>
-                <span class="route-pill">POST /v1/run</span>
-              </div>
-            </article>
 
-            <article class="gw-card">
-              <div class="gw-head">
-                <h3 class="gw-title">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <dl class="spec-list">
+                <div class="spec-row">
+                  <dt><code>GET /healthz</code></dt>
+                  <dd>Liveness</dd>
+                </div>
+                <div class="spec-row">
+                  <dt><code>GET /readyz</code></dt>
+                  <dd>Readiness</dd>
+                </div>
+                <div class="spec-row">
+                  <dt><code>GET /v1/ast</code></dt>
+                  <dd>Adapters</dd>
+                </div>
+                <div class="spec-row">
+                  <dt><code>GET /v1/providers</code></dt>
+                  <dd>Backends</dd>
+                </div>
+                <div class="spec-row">
+                  <dt><code>POST /v1/decide</code></dt>
+                  <dd>Decisions</dd>
+                </div>
+                <div class="spec-row">
+                  <dt><code>POST /v1/synth</code></dt>
+                  <dd>AST synthesis</dd>
+                </div>
+                <div class="spec-row">
+                  <dt><code>POST /v1/run</code></dt>
+                  <dd>Agent run</dd>
+                </div>
+              </dl>
+            </div>
+
+            <div class="gateway-col">
+              <div class="gateway-head">
+                <h3 class="gateway-title">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M12 22v-5"></path>
                     <path d="M9 8V2"></path>
                     <path d="M15 8V2"></path>
                     <path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"></path>
                   </svg>
-                  <span>MCP Parity</span>
+                  <span>MCP server</span>
                 </h3>
-                <code class="gw-cmd">jev-code mcp / POST /mcp</code>
+                <code class="gateway-cmd">jev-code mcp / POST /mcp</code>
               </div>
-              <p class="gw-desc">
-                JSON-RPC 2.0 over stdio or Streamable HTTP backed by the exact same Rust core handlers as the CLI and
-                REST gateway.
-              </p>
-              <div class="route-pills">
-                <span class="route-pill">jev_decide</span>
-                <span class="route-pill">jev_synth</span>
-                <span class="route-pill">jev_ast_list</span>
-                <span class="route-pill">jev_providers_list</span>
-                <span class="route-pill">jev_run</span>
-              </div>
-            </article>
-          </div>
 
-          <div id="languages">
-            <div class="sec-head">
-              <div>
-                <div class="kicker">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"></path>
-                    <path d="m9 12 2 2 4-4"></path>
-                  </svg>
-                  <span>Verified toolchains</span>
+              <dl class="spec-list">
+                <div class="spec-row">
+                  <dt><code>jev_decide</code></dt>
+                  <dd>Decisions</dd>
                 </div>
-                <h2 class="sec-title">Nine languages, checked before disk.</h2>
-                <p class="sec-sub">
-                  Run <code>jev-code ast list</code> to inspect adapters. Missing external validators fail before
-                  writing a single byte.
-                </p>
-              </div>
+                <div class="spec-row">
+                  <dt><code>jev_synth</code></dt>
+                  <dd>AST synthesis</dd>
+                </div>
+                <div class="spec-row">
+                  <dt><code>jev_ast_list</code></dt>
+                  <dd>Adapters</dd>
+                </div>
+                <div class="spec-row">
+                  <dt><code>jev_providers_list</code></dt>
+                  <dd>Backends</dd>
+                </div>
+                <div class="spec-row">
+                  <dt><code>jev_run</code></dt>
+                  <dd>Agent run</dd>
+                </div>
+              </dl>
             </div>
-
-            <ul class="lang-grid" role="list">
-              <li class="lang-card">
-                <div class="lang-left">
-                  <span class="lang-icon-box">
-                    <img src="./logos/python.svg" alt="" width="18" height="18" />
-                  </span>
-                  <div>
-                    <div class="lang-name">Python</div>
-                    <div class="lang-ext">.py</div>
-                  </div>
-                </div>
-                <span class="lang-val">python3 ast.parse</span>
-              </li>
-              <li class="lang-card">
-                <div class="lang-left">
-                  <span class="lang-icon-box">
-                    <img src="./logos/typescript.svg" alt="" width="18" height="18" />
-                  </span>
-                  <div>
-                    <div class="lang-name">TypeScript</div>
-                    <div class="lang-ext">.ts .tsx .mts .cts</div>
-                  </div>
-                </div>
-                <span class="lang-val">oxc_parser</span>
-              </li>
-              <li class="lang-card">
-                <div class="lang-left">
-                  <span class="lang-icon-box">
-                    <img src="./logos/javascript.svg" alt="" width="18" height="18" />
-                  </span>
-                  <div>
-                    <div class="lang-name">JavaScript</div>
-                    <div class="lang-ext">.js .jsx .mjs .cjs</div>
-                  </div>
-                </div>
-                <span class="lang-val">oxc_parser</span>
-              </li>
-              <li class="lang-card">
-                <div class="lang-left">
-                  <span class="lang-icon-box">
-                    <img src="./logos/gnubash.svg" alt="" width="18" height="18" />
-                  </span>
-                  <div>
-                    <div class="lang-name">Bash</div>
-                    <div class="lang-ext">.sh .bash</div>
-                  </div>
-                </div>
-                <span class="lang-val">bash -n</span>
-              </li>
-              <li class="lang-card">
-                <div class="lang-left">
-                  <span class="lang-icon-box">
-                    <img src="./logos/rust.svg" alt="" width="18" height="18" />
-                  </span>
-                  <div>
-                    <div class="lang-name">Rust</div>
-                    <div class="lang-ext">.rs</div>
-                  </div>
-                </div>
-                <span class="lang-val">rustc --emit=metadata</span>
-              </li>
-              <li class="lang-card">
-                <div class="lang-left">
-                  <span class="lang-icon-box">
-                    <img src="./logos/go.svg" alt="" width="18" height="18" />
-                  </span>
-                  <div>
-                    <div class="lang-name">Go</div>
-                    <div class="lang-ext">.go</div>
-                  </div>
-                </div>
-                <span class="lang-val">go vet</span>
-              </li>
-              <li class="lang-card">
-                <div class="lang-left">
-                  <span class="lang-icon-box">
-                    <img src="./logos/c.svg" alt="" width="18" height="18" />
-                  </span>
-                  <div>
-                    <div class="lang-name">C</div>
-                    <div class="lang-ext">.c</div>
-                  </div>
-                </div>
-                <span class="lang-val">gcc / clang -fsyntax-only</span>
-              </li>
-              <li class="lang-card">
-                <div class="lang-left">
-                  <span class="lang-icon-box">
-                    <img src="./logos/lua.svg" alt="" width="18" height="18" />
-                  </span>
-                  <div>
-                    <div class="lang-name">Lua</div>
-                    <div class="lang-ext">.lua</div>
-                  </div>
-                </div>
-                <span class="lang-val">luac -p</span>
-              </li>
-              <li class="lang-card">
-                <div class="lang-left">
-                  <span class="lang-icon-box">
-                    <img src="./logos/ruby.svg" alt="" width="18" height="18" />
-                  </span>
-                  <div>
-                    <div class="lang-name">Ruby</div>
-                    <div class="lang-ext">.rb</div>
-                  </div>
-                </div>
-                <span class="lang-val">ruby -c</span>
-              </li>
-            </ul>
           </div>
+        </div>
+      </section>
+
+      <section id="languages" class="section" data-reveal>
+        <div class="wrap">
+          <div class="sec-head">
+            <h2 class="sec-title">Checked languages</h2>
+          </div>
+
+          <ul class="lang-list" role="list">
+            <li class="lang-item">
+              <div class="lang-id">
+                <img src="./logos/python.svg" alt="" width="20" height="20" />
+                <div>
+                  <div class="lang-name">Python</div>
+                  <div class="lang-ext">.py</div>
+                </div>
+              </div>
+              <code class="lang-val">python3 ast.parse</code>
+            </li>
+            <li class="lang-item">
+              <div class="lang-id">
+                <img src="./logos/typescript.svg" alt="" width="20" height="20" />
+                <div>
+                  <div class="lang-name">TypeScript</div>
+                  <div class="lang-ext">.ts .tsx .mts .cts</div>
+                </div>
+              </div>
+              <code class="lang-val">oxc_parser</code>
+            </li>
+            <li class="lang-item">
+              <div class="lang-id">
+                <img src="./logos/javascript.svg" alt="" width="20" height="20" />
+                <div>
+                  <div class="lang-name">JavaScript</div>
+                  <div class="lang-ext">.js .jsx .mjs .cjs</div>
+                </div>
+              </div>
+              <code class="lang-val">oxc_parser</code>
+            </li>
+            <li class="lang-item">
+              <div class="lang-id">
+                <img src="./logos/gnubash.svg" alt="" width="20" height="20" />
+                <div>
+                  <div class="lang-name">Bash</div>
+                  <div class="lang-ext">.sh .bash</div>
+                </div>
+              </div>
+              <code class="lang-val">bash -n</code>
+            </li>
+            <li class="lang-item">
+              <div class="lang-id">
+                <img src="./logos/rust.svg" alt="" width="20" height="20" />
+                <div>
+                  <div class="lang-name">Rust</div>
+                  <div class="lang-ext">.rs</div>
+                </div>
+              </div>
+              <code class="lang-val">rustc --emit=metadata</code>
+            </li>
+            <li class="lang-item">
+              <div class="lang-id">
+                <img src="./logos/go.svg" alt="" width="20" height="20" />
+                <div>
+                  <div class="lang-name">Go</div>
+                  <div class="lang-ext">.go</div>
+                </div>
+              </div>
+              <code class="lang-val">go vet</code>
+            </li>
+            <li class="lang-item">
+              <div class="lang-id">
+                <img src="./logos/c.svg" alt="" width="20" height="20" />
+                <div>
+                  <div class="lang-name">C</div>
+                  <div class="lang-ext">.c</div>
+                </div>
+              </div>
+              <code class="lang-val">gcc / clang -fsyntax-only</code>
+            </li>
+            <li class="lang-item">
+              <div class="lang-id">
+                <img src="./logos/lua.svg" alt="" width="20" height="20" />
+                <div>
+                  <div class="lang-name">Lua</div>
+                  <div class="lang-ext">.lua</div>
+                </div>
+              </div>
+              <code class="lang-val">luac -p</code>
+            </li>
+            <li class="lang-item">
+              <div class="lang-id">
+                <img src="./logos/ruby.svg" alt="" width="20" height="20" />
+                <div>
+                  <div class="lang-name">Ruby</div>
+                  <div class="lang-ext">.rb</div>
+                </div>
+              </div>
+              <code class="lang-val">ruby -c</code>
+            </li>
+          </ul>
         </div>
       </section>
     </main>
 
-    <footer class="footer">
-      <div class="wrap">
+    <footer class="site-footer">
+      <div class="footer-art" aria-hidden="true">
+        <canvas class="shader-canvas" data-shader="footer"></canvas>
+      </div>
+
+      <div class="wrap footer-content">
         <div class="footer-grid">
           <div class="footer-brand">
             <a class="brand" href="./">
               <img src="./logo-mark.png" alt="" width="24" height="24" />
               <span>jev-code</span>
             </a>
-            <p class="footer-mission">
-              Typed decision synthesis, verified AST generation, and terminal coding agent built in Rust.
-            </p>
-            <p class="footer-boundary">
-              Prompts and relevant file excerpts are sent to your configured decision provider. Shell execution,
-              compiler validation, and approval checks stay local.
+            <p class="footer-summary">
+              Rust coding agent, syntax-tree synthesizer, and decision gateway.
             </p>
           </div>
 
           <div class="footer-col">
-            <h3>
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="12" cy="12" r="9"></circle>
-                <polygon points="15.5 8.5 13.5 13.5 8.5 15.5 10.5 10.5 15.5 8.5"></polygon>
-              </svg>
-              <span>Explore</span>
-            </h3>
-            <ul>
+            <h2>Explore</h2>
+            <ul role="list">
               <li><a href="#demo">In action</a></li>
               <li><a href="#install">Install</a></li>
               <li><a href="#providers">Providers</a></li>
-              <li><a href="#gateway">Gateway &amp; MCP</a></li>
+              <li><a href="#gateway">Gateway and MCP</a></li>
             </ul>
           </div>
 
           <div class="footer-col">
-            <h3>
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
-                <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"></path>
-              </svg>
-              <span>Documentation</span>
-            </h3>
-            <ul>
-              <li><a href="https://github.com/rhighs/jev-code/blob/main/docs/guide.md">CLI Guide</a></li>
+            <h2>Docs</h2>
+            <ul role="list">
+              <li><a href="https://github.com/rhighs/jev-code/blob/main/docs/guide.md">CLI guide</a></li>
               <li><a href="https://github.com/rhighs/jev-code/blob/main/RELEASING.md">Releasing</a></li>
               <li><a href="https://github.com/rhighs/jev-code/blob/main/CHANGELOG.md">Changelog</a></li>
-              <li><a href="./llms.txt">/llms.txt</a></li>
+              <li><a href="./llms.txt">llms.txt</a></li>
             </ul>
           </div>
 
           <div class="footer-col">
-            <h3>
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
-                <polyline points="2 12 12 17 22 12"></polyline>
-                <polyline points="2 17 12 22 22 17"></polyline>
-              </svg>
-              <span>Providers</span>
-            </h3>
-            <ul>
+            <h2>Providers</h2>
+            <ul role="list">
               <li><a href="#providers">TypeSafe Jev</a></li>
-              <li><a href="#providers">OpenAI Luna</a></li>
-              <li><a href="#providers">Gemini Decision 1</a></li>
+              <li><a href="#providers">OpenAI Decisions</a></li>
+              <li><a href="#providers">Google Gemini</a></li>
               <li><a href="#providers">Cloudflare Clef</a></li>
             </ul>
           </div>
 
           <div class="footer-col">
-            <h3>
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <path d="M12 2C6.48 2 2 6.58 2 12.26c0 4.53 2.87 8.37 6.84 9.73.5.09.68-.22.68-.49 0-.24-.01-.88-.01-1.72-2.78.62-3.37-1.37-3.37-1.37-.45-1.18-1.11-1.49-1.11-1.49-.91-.64.07-.63.07-.63 1 .07 1.53 1.06 1.53 1.06.9 1.57 2.35 1.12 2.92.85.09-.66.35-1.12.63-1.38-2.22-.26-4.56-1.14-4.56-5.07 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.72 0 0 .84-.28 2.75 1.05A9.38 9.38 0 0 1 12 6.84c.85 0 1.71.12 2.51.35 1.91-1.33 2.75-1.05 2.75-1.05.55 1.42.2 2.46.1 2.72.64.72 1.03 1.63 1.03 2.75 0 3.94-2.34 4.81-4.57 5.06.36.32.68.94.68 1.9 0 1.37-.01 2.48-.01 2.82 0 .27.18.59.69.49A10.26 10.26 0 0 0 22 12.26C22 6.58 17.52 2 12 2Z"></path>
-              </svg>
-              <span>Project</span>
-            </h3>
-            <ul>
+            <h2>Project</h2>
+            <ul role="list">
               <li><a href="https://github.com/rhighs/jev-code">GitHub</a></li>
               <li><a href="https://github.com/rhighs/jev-code/releases">Releases</a></li>
-              <li><a href="https://github.com/rhighs/jev-code/blob/main/skills/jev-code/SKILL.md">Agent Skill</a></li>
+              <li><a href="https://github.com/rhighs/jev-code/blob/main/skills/jev-code/SKILL.md">Agent skill</a></li>
               <li><a href="https://github.com/rhighs/jev-code/blob/main/LICENSE">MIT License</a></li>
             </ul>
           </div>
         </div>
 
         <div class="footer-bottom">
-          <span>jev-code · MIT License · Built in Rust</span>
+          <div class="footer-meta">
+            <span>jev-code</span>
+            <span>MIT License</span>
+          </div>
           <a href="https://github.com/rhighs/jev-code">github.com/rhighs/jev-code</a>
         </div>
       </div>
