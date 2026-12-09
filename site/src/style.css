@@ -235,15 +235,15 @@
 
   .limits {
     background: var(--night);
-    padding-block: 5.5rem;
+    padding-block: 3rem;
     border-top: 1px solid var(--night-line);
     container-type: inline-size;
   }
 
-  .limits-grid {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 1.5rem;
+  .limits-strip {
+    display: flex;
+    flex-direction: column;
+    gap: 0.625rem;
   }
 
   .footer {
@@ -279,10 +279,6 @@
       flex: 0 1 auto;
       width: 100%;
     }
-
-    .limits-grid {
-      grid-template-columns: 1fr;
-    }
   }
 
   @media (max-width: 47.5rem) {
@@ -297,7 +293,7 @@
     }
 
     .limits {
-      padding-block: 4rem;
+      padding-block: 2.25rem;
     }
   }
 }
@@ -666,54 +662,19 @@
     color: var(--ink-strong);
   }
 
-  .limits-heading {
-    margin: 0 0 2rem;
-    font-size: clamp(1.625rem, 2.5cqi, 2.25rem);
-    font-weight: 800;
-    letter-spacing: -0.02em;
-    line-height: 1.15;
-    text-wrap: balance;
-  }
-
-  .limits-card {
-    padding: 1.5rem;
-    background: var(--night-surface);
-    border: 1px solid var(--night-line);
-  }
-
-  .limits-card h3 {
-    margin: 0 0 0.75rem;
-    font-size: 1.0625rem;
-    font-weight: 600;
-    color: var(--text);
-  }
-
-  .limits-card p {
+  .limits-line {
     margin: 0;
+    max-width: 64rem;
     font-size: 0.9375rem;
     line-height: 1.55;
     color: var(--text-2);
     text-wrap: pretty;
   }
 
-  .limits-links {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 0.25rem;
-  }
-
-  .limits-link {
-    display: inline-flex;
-    align-items: center;
-    min-height: 2rem;
+  .limits-line code {
     font-family: var(--font-mono);
-    font-size: 0.875rem;
-    color: var(--text-2);
-    text-decoration: underline;
-    text-underline-offset: 0.25em;
+    font-size: 0.875em;
+    color: var(--text-code);
   }
 
   .footer-mark {
@@ -752,7 +713,6 @@
   @media (hover: hover) and (pointer: fine) {
     .nav-link:hover,
     .hero-link:hover,
-    .limits-link:hover,
     .footer-link:hover {
       color: var(--text);
     }
@@ -773,7 +733,6 @@
     .install-copy,
     .hero-link,
     .window-control,
-    .limits-link,
     .footer-link {
       min-height: 2.75rem;
       min-width: 2.75rem;

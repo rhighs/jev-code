@@ -1,6 +1,6 @@
 # Jev Code CLI guide
 
-`jev-code` is our MIT-licensed Rust coding agent CLI built on `jev-sdk` and `jev-core`. It calls TypeSafe AI's hosted Jev decision model (`api.typesafe.ai/v1/systemone`) while keeping tools, authorization, workspace policy, journals, and execution in Rust. Each turn selects a tool, constructs its arguments from finite choices or syntax-tree productions, runs it, observes the output, and decides what to do next.
+`jev-code` is a Rust coding agent CLI built on `jev-sdk` and `jev-core`. It calls TypeSafe AI's hosted Jev decision model (`api.typesafe.ai/v1/systemone`) while keeping tools, authorization, workspace policy, journals, and execution in Rust. Each turn selects a tool, constructs its arguments from finite choices or syntax-tree productions, runs it, observes the output, and decides what to do next.
 
 For direct Rust library usage without the CLI, see the [SDK guide](sdk.md).
 
@@ -28,6 +28,7 @@ A project `.env` file in the working directory auto-loads only `TYPESAFE_API_KEY
 
 ```bash
 jev-code
+jev-code --inline
 jev-code --workspace /path/to/project
 jev-code --workspace /path/to/project "Create a Python CLI and test it"
 jev-code --print --yes --workspace /path/to/project --prompt-file task.md
@@ -36,7 +37,7 @@ jev-code --interactive --workspace /path/to/project
 jev-code --help
 ```
 
-Launching `jev-code` in a terminal with no task starts an interactive session. Passing a positional task runs it immediately and keeps the session open for follow-ups. Passing `--print` (`-p`), `--json`, `--prompt-file`, or piping stdin selects one-shot mode unless you also pass `--interactive`. `--interactive` requires a terminal on both stdin and stderr and cannot be combined with `--print`, `--prompt-file -`, or `--resume`.
+Launching `jev-code` in a terminal with no task starts an interactive session in fullscreen alternate-screen mode. Pass `--inline` to render in the terminal's normal scrollback instead. Passing a positional task runs it immediately and keeps the session open for follow-ups. Passing `--print` (`-p`), `--json`, `--prompt-file`, or piping stdin selects one-shot mode unless you also pass `--interactive`. `--interactive` requires a terminal on both stdin and stderr and cannot be combined with `--print`, `--prompt-file -`, or `--resume`.
 
 ### Permissions and workspace safety
 
@@ -46,30 +47,32 @@ Direct file tools resolve symlinks and reject paths outside `--workspace` unless
 
 ## Interactive session
 
-The terminal UI (`jev-tui`) prints completed cards into your scrollback above an inline viewport rendered on stderr, keeping stdout clean.
+The terminal UI (`jev-tui`) renders on stderr (keeping stdout clean) in fullscreen alternate-screen mode by default. Pass `--inline` to print completed blocks into your terminal's normal scrollback above an inline viewport.
 
-While Jev works, the viewport stacks the live pane, an optional approval overlay, and the composer:
+On startup, the session shows an animated welcome banner with `jev code`, the active model, working directory, git branch, and permission mode. Below the transcript sits a rounded composer box for tasks, slash commands, and mid-run updates, followed by a footer status bar. Transient notices appear inlaid on the right side of the composer's bottom border.
 
-- Live pane (up to 8 lines): shows either the source file being assembled (with a `__jev_pending__` marker at the active slot) or the last 6 lines of streamed shell output, followed by a one-line decision strip showing the active slot, chosen production, confidence percentage, and request count (or `choosing...` before the first decision).
-- Approval overlay: appears only while a tool call waits for confirmation.
-- Composer: accepts new tasks, slash commands, and mid-run task updates.
+While Jev works, a 1-row shimmering live working strip shows active progress (active slot, chosen production, confidence percentage, and request count, or `choosing...` before the first decision), accompanied by a live preview of the file being assembled (`__jev_pending__` at the active slot) or streamed shell output.
 
-Completed tool calls join the scrollback as cards:
+Completed entries render with `●` status dots and `⎿` output elbows:
 
 - `write_file` displays up to 8 syntax-highlighted numbered lines, a remaining-line count, and a `/show <path>` hint.
-- `edit_file` displays a unified diff hunk.
-- `bash` displays the command, exit status, duration, request count, and up to 6 lines of output with a remaining-line count.
+- `edit_file` displays `+N -M` diff stats and a unified diff with intra-line diff highlights.
+- `bash` displays `$ ` followed by the command, exit status, duration, request count, and up to 6 lines of output with a remaining-line count.
 - `write_files` lists up to 8 written paths with a remaining-file count and registers every path in `/files`.
 
-The decision strip and `/trace` mark a pick as low confidence when the top probability leads the runner-up by strictly less than `0.1` or when Jev's confidence is below `0.5`. The JSONL `nearTie` field uses an inclusive check (`<= 0.1` gap, or chosen label differs from the probability argmax).
+In fullscreen mode, scroll the transcript with `PageUp`, `PageDown`, `Home`, and `End`. Press `Ctrl-O` to expand or collapse truncated tool outputs and unified diffs.
+
+The live working strip and `/trace` mark a pick as low confidence when the top probability leads the runner-up by strictly less than `0.1` or when Jev's confidence is below `0.5`. The JSONL `nearTie` field uses an inclusive check (`<= 0.1` gap, or chosen label differs from the probability argmax).
 
 You can type while Jev runs; submitting text queues an update applied at the next turn boundary. Typing `retry` or `try again` re-runs the previous objective. Conversation state and up to 20 history entries stay in memory for the current process only.
 
 ### Slash commands
 
+Typing `/` opens a floating slash command completion popup. Move with `Up`/`Down`, accept with `Tab` or `Enter`, and dismiss with `Esc`.
+
 | Command | Behavior |
 | --- | --- |
-| `/help` | Show session commands. Tab completes slash command names. |
+| `/help` | Show session commands. |
 | `/status` | Show workspace, served model, permission mode and standing grants, active phase, elapsed time, turn, decision count, and last run. |
 | `/plan` | Show the latest recorded plan. |
 | `/history` | Show recent tasks, statuses, and durations (up to 20 entries). |
@@ -85,15 +88,15 @@ You can type while Jev runs; submitting text queues an update applied at the nex
 
 ### Tool approvals and keys
 
-When a tool waits for confirmation, the viewport shows a preview card and an approval prompt. Approval previews clip `write_file` at 8 lines, clip multiline `bash` commands at 40 lines, show the diff hunk for `edit_file`, and clip long lines horizontally to terminal width.
+When a tool waits for confirmation, the rounded composer box switches to an approval form alongside a preview (`write_file` clipped at 8 lines, multiline `bash` commands at 40 lines, unified diff hunks for `edit_file`, clipped horizontally to terminal width).
 
-When the composer is empty and an approval is waiting:
+Select an option with `Up`/`Down`, press `1`-`3`, or confirm with `Enter` (`Esc` denies). When the composer is empty, single-key hotkeys also apply:
 
 - `y` allows the call once.
 - `n` or `Esc` denies the call.
 - `a` allows that tool for the rest of the session.
 
-A 300 ms grace period after the approval card appears ignores accidental keypresses. Pressing any other key types into the composer; once text is in the composer, `y`, `n`, `a`, and `Esc` stay in the composer and the prompt asks you to send or erase the line before answering.
+A 300 ms guard after the approval prompt appears ignores accidental keypresses.
 
 `Ctrl-C` cancels an active run, clears a draft or active `/paste` when idle, or exits with code `130` at an empty idle prompt. `Ctrl-D` exits at an empty prompt. Only one agent run or host `!` command executes at a time.
 
@@ -282,7 +285,7 @@ Each task runs in a fresh temporary workspace judged by a deterministic Rust che
 
 `eval` implies `--yes`: agent Bash commands and generated programs execute on your host without confirmation (with `TYPESAFE_API_KEY` stripped). Run inside a container or VM for isolation.
 
-No eval has been run yet on the Rust codebase (result: not measured). An earlier 2026-09-18 baseline ran on the retired TypeScript codebase and failed all three tasks.
+No Rust eval baseline has been published yet.
 
 ## Verify
 

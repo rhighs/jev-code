@@ -168,45 +168,16 @@
         </div>
       </section>
 
-      <section id="limits" class="limits" aria-labelledby="limits-heading">
-        <div class="container limits-inner">
-          <h2 class="limits-heading" id="limits-heading">Boundaries and data flow.</h2>
-          <div class="limits-grid">
-            <div class="limits-card">
-              <h3>Hosted model vs. open harness</h3>
-              <p>
-                Jev is TypeSafe AI's proprietary hosted decision model at api.typesafe.ai. jev-code is the MIT-licensed
-                Rust CLI and SDK at github.com/rhighs/jev-code.
-              </p>
-            </div>
-            <div class="limits-card">
-              <h3>What leaves your machine</h3>
-              <p>
-                Requests to api.typesafe.ai include task text, conversation state, decision options, and relevant file
-                excerpts. Shell commands run locally under your approval mode.
-              </p>
-            </div>
-            <div class="limits-card">
-              <h3>Reference guides</h3>
-              <ul class="limits-links" role="list">
-                <li>
-                  <a class="limits-link" href="https://github.com/rhighs/jev-code/blob/main/docs/guide.md"
-                    >CLI and runtime guide</a
-                  >
-                </li>
-                <li>
-                  <a class="limits-link" href="https://github.com/rhighs/jev-code/blob/main/docs/sdk.md"
-                    >Rust SDK guide</a
-                  >
-                </li>
-                <li>
-                  <a class="limits-link" href="https://github.com/rhighs/jev-code/blob/main/skills/jev-code/SKILL.md"
-                    >Agent skill reference</a
-                  >
-                </li>
-              </ul>
-            </div>
-          </div>
+      <section id="limits" class="limits" aria-label="Runtime details">
+        <div class="container limits-strip">
+          <p class="limits-line">
+            Jev is TypeSafe AI's hosted decision model at <code>api.typesafe.ai</code>; <code>jev-code</code> is the
+            MIT-licensed Rust CLI and SDK.
+          </p>
+          <p class="limits-line">
+            Requests send task text, run state, options, and relevant file excerpts to <code>api.typesafe.ai</code>.
+            Shell commands run locally under your approval mode.
+          </p>
         </div>
       </section>
     </main>
