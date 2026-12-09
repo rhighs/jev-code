@@ -13,9 +13,15 @@ All notable changes to jev-code. Generated from conventional commits with `git-c
 - Remove jev-sdk and router, prune dead code and redundant tests
 - **tui:** Remove plasma orb from TUI, site, and session recording
 
+### Tests
+
+- **cli:** Update PTY test assertion for orb-free jev-code banner
+
 ### Chores
 
 - Prune dead scripts, assets, SDK docs, and site bloat
+- **release:** Adopt Superaligned SemVer release tooling and roadmap plan
+- **release:** Prepare 0.5.2
 ## [0.5.1] - 2026-12-09
 
 ### Fixes
