@@ -1,0 +1,13 @@
+.git
+.env
+.env.*
+target
+**/target
+site
+docs
+eval
+.jev
+dist
+node_modules
+*.gif
+*.png

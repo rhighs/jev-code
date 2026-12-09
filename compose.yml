@@ -1,0 +1,40 @@
+services:
+  jev-code:
+    build:
+      context: .
+      args:
+        - CARGO_BUILD_JOBS
+        - JEV_VERSION
+    image: ghcr.io/rhighs/jev-code:${JEV_VERSION:-local}
+    environment:
+      JEV_GATEWAY_TOKEN: ${JEV_GATEWAY_TOKEN:?set JEV_GATEWAY_TOKEN}
+      JEV_PROVIDER: ${JEV_PROVIDER:-}
+      JEV_MODEL: ${JEV_MODEL:-}
+      JEV_ALLOW_RUN: ${JEV_ALLOW_RUN:-}
+      TYPESAFE_API_KEY: ${TYPESAFE_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN:-}
+      CLOUDFLARE_ACCOUNT_ID: ${CLOUDFLARE_ACCOUNT_ID:-}
+      OPENAI_COMPAT_API_KEY: ${OPENAI_COMPAT_API_KEY:-}
+      OPENAI_COMPAT_BASE_URL: ${OPENAI_COMPAT_BASE_URL:-}
+    ports:
+      - 127.0.0.1:${JEV_PORT:-8787}:8787
+    volumes:
+      - workspace:/workspace
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/jev-code", "probe"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+
+volumes:
+  workspace:
