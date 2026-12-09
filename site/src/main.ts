@@ -7,6 +7,7 @@ for (const button of document.querySelectorAll<HTMLButtonElement>('[data-copy]')
   const sourceId = button.dataset.copy ?? '';
   const source = document.getElementById(sourceId);
   const label = button.querySelector('.copy-label');
+  const defaultLabel = label?.textContent ?? 'Copy command';
   let resetTimer = 0;
 
   button.addEventListener('click', async () => {
@@ -20,7 +21,8 @@ for (const button of document.querySelectorAll<HTMLButtonElement>('[data-copy]')
     try {
       await navigator.clipboard.writeText(source.textContent?.trim() ?? '');
       label.textContent = 'Copied';
-      announcement = 'Install command copied to clipboard.';
+      button.classList.add('is-copied');
+      announcement = 'Command copied to clipboard.';
     } catch {
       label.textContent = 'Press Ctrl+C';
       announcement = 'Clipboard unavailable. Press Ctrl+C to copy.';
@@ -34,7 +36,8 @@ for (const button of document.querySelectorAll<HTMLButtonElement>('[data-copy]')
     }
 
     resetTimer = window.setTimeout(() => {
-      label.textContent = 'Copy';
+      label.textContent = defaultLabel;
+      button.classList.remove('is-copied');
     }, 1600);
   });
 }
@@ -53,8 +56,13 @@ const delayByKind: Record<StepKind, number> = {
 const isStepKind = (value: string | undefined): value is StepKind =>
   value !== undefined && Object.hasOwn(delayByKind, value);
 
-const sessionEl = document.getElementById('session');
+const sessionEl = document.getElementById('panel-tui');
 const controlButton = document.querySelector<HTMLButtonElement>('#session-control');
+const replayLabel = controlButton?.querySelector<HTMLElement>('.replay-label') ?? null;
+
+let activeTabKey = 'tui';
+let stopPlayback: (() => void) | null = null;
+let syncControlVisibility: (() => void) | null = null;
 
 if (sessionEl) {
   const steps = Array.from(sessionEl.querySelectorAll<HTMLElement>('.tui-step')).map((el) => ({
@@ -73,8 +81,16 @@ if (sessionEl) {
       return;
     }
 
-    controlButton.hidden = reduceMotionQuery.matches;
-    controlButton.textContent = isPlaying ? 'Stop' : 'Replay';
+    controlButton.hidden = reduceMotionQuery.matches || activeTabKey !== 'tui';
+    if (replayLabel) {
+      replayLabel.textContent = isPlaying ? 'Stop' : 'Replay';
+    } else {
+      controlButton.textContent = isPlaying ? 'Stop' : 'Replay';
+    }
+  };
+
+  syncControlVisibility = () => {
+    setControlState(playing);
   };
 
   const showAllStatic = (): void => {
@@ -89,6 +105,8 @@ if (sessionEl) {
     setControlState(false);
   };
 
+  stopPlayback = showAllStatic;
+
   const waitStep = (ms: number, activeRun: number): Promise<boolean> =>
     new Promise((resolve) => {
       if (activeRun !== runId) {
@@ -102,7 +120,7 @@ if (sessionEl) {
     });
 
   const playOnce = async (): Promise<void> => {
-    if (reduceMotionQuery.matches) {
+    if (reduceMotionQuery.matches || activeTabKey !== 'tui') {
       showAllStatic();
       return;
     }
@@ -157,7 +175,7 @@ if (sessionEl) {
   if (!reduceMotionQuery.matches) {
     observer = new IntersectionObserver(
       ([entry]) => {
-        if (entry?.isIntersecting && !hasTriggered) {
+        if (entry?.isIntersecting && !hasTriggered && activeTabKey === 'tui') {
           hasTriggered = true;
           if (observer) {
             observer.disconnect();
@@ -184,6 +202,69 @@ if (sessionEl) {
       showAllStatic();
     } else {
       setControlState(playing);
+    }
+  });
+}
+
+const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"][data-tab]'));
+const panels = Array.from(document.querySelectorAll<HTMLElement>('[role="tabpanel"][data-panel]'));
+
+const activateTab = (tabKey: string, focusButton: boolean): void => {
+  activeTabKey = tabKey;
+
+  if (tabKey !== 'tui' && stopPlayback) {
+    stopPlayback();
+  }
+
+  for (const tab of tabs) {
+    const selected = tab.dataset.tab === tabKey;
+    tab.setAttribute('aria-selected', selected ? 'true' : 'false');
+    tab.tabIndex = selected ? 0 : -1;
+    if (selected && focusButton) {
+      tab.focus();
+    }
+  }
+
+  for (const panel of panels) {
+    panel.hidden = panel.dataset.panel !== tabKey;
+  }
+
+  if (syncControlVisibility) {
+    syncControlVisibility();
+  }
+};
+
+for (let i = 0; i < tabs.length; i += 1) {
+  const tab = tabs[i];
+  if (!tab) {
+    continue;
+  }
+
+  tab.addEventListener('click', () => {
+    const key = tab.dataset.tab;
+    if (key) {
+      activateTab(key, false);
+    }
+  });
+
+  tab.addEventListener('keydown', (event) => {
+    let nextIndex = -1;
+    if (event.key === 'ArrowRight') {
+      nextIndex = (i + 1) % tabs.length;
+    } else if (event.key === 'ArrowLeft') {
+      nextIndex = (i - 1 + tabs.length) % tabs.length;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = tabs.length - 1;
+    }
+
+    if (nextIndex >= 0) {
+      event.preventDefault();
+      const targetKey = tabs[nextIndex]?.dataset.tab;
+      if (targetKey) {
+        activateTab(targetKey, true);
+      }
     }
   });
 }
