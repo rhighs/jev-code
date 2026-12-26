@@ -70,4 +70,6 @@ curl -fsS -H "Authorization: Bearer $JEV_GATEWAY_TOKEN" http://127.0.0.1:8787/v1
 
 Full docs live in [docs/guide.md](docs/guide.md).
 
+I also work on [Superaligned](https://github.com/superaligned-to/superaligned), one memory for Claude Code, Codex, Cursor and your other AI tools. It's open source and runs on your own machine.
+
 MIT licensed. See [LICENSE](LICENSE).
